@@ -1,0 +1,12 @@
+[package]
+name = "termnl"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+alacritty_terminal = "0.26.0"
+libc = "0.2.192"
+mio = { version = "1.2.6", features = ["os-poll", "os-ext", "net"] }
+portable-pty = "0.9.0"
+signal-hook = "0.4.6"
+unicode-width = "0.2.3"
