@@ -38,7 +38,7 @@ pub fn run_local(cfg: crate::config::Config) -> crate::error::Result<Exit> {
     tty::set_nonblocking(libc::STDIN_FILENO, true)?;
 
     let mut app = App::new(cols, rows, cfg, notifier);
-    app.open_pane(None, None, false).map_err(crate::error::Error)?;
+    app.startup().map_err(crate::error::Error)?;
 
     let stdin_fd = libc::STDIN_FILENO;
     poll.registry().register(&mut SourceFd(&stdin_fd), STDIN, Interest::READABLE)?;

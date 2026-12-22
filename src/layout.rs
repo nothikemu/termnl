@@ -146,10 +146,6 @@ impl Tree {
         out
     }
 
-    pub fn len(&self) -> usize {
-        self.leaves().len()
-    }
-
     pub fn contains(&self, id: PaneId) -> bool {
         self.path_to(id).is_some()
     }

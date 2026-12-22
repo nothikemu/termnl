@@ -1,10 +1,15 @@
 //! The application state machine. I/O-agnostic: bytes in, frames out.
 
+mod bar;
 mod commands;
+mod copy;
 mod draw;
 mod mouse;
+mod palette;
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::term::TermMode;
@@ -82,6 +87,15 @@ pub struct App {
     drag: Option<mouse::Drag>,
     /// The pane that last received a focus-in report.
     reported_focus: Option<PaneId>,
+    palette: Option<palette::Palette>,
+    copy: Option<copy::CopyMode>,
+    /// Bar click regions: (x start, x end, workspace index).
+    bar_hits: Vec<(u16, u16, usize)>,
+    /// Latest output of each custom bar module.
+    module_out: Vec<String>,
+    /// Bumped on reload so old module threads stop.
+    module_gen: Arc<AtomicU64>,
+    clock_due: Option<Instant>,
 }
 
 impl App {
@@ -120,6 +134,12 @@ impl App {
             status: None,
             drag: None,
             reported_focus: None,
+            palette: None,
+            copy: None,
+            bar_hits: Vec::new(),
+            module_out: Vec::new(),
+            module_gen: Arc::new(AtomicU64::new(0)),
+            clock_due: None,
         };
         app.apply_config();
         app
@@ -162,13 +182,25 @@ impl App {
         }
         let count = self.cfg.workspaces.count.max(1);
         let default_layout = LayoutKind::parse(&self.cfg.layout.default).unwrap_or(LayoutKind::Dwindle);
-        while self.workspaces.len() < count {
+        let highest_rule = self.cfg.workspace_rules.iter().map(|w| w.index).max().unwrap_or(0);
+        while self.workspaces.len() < count.max(highest_rule) {
             let i = self.workspaces.len();
-            let mut ws = Workspace::new(i, (i + 1).to_string(), default_layout);
+            let mut ws = Workspace::new((i + 1).to_string(), default_layout);
             ws.master_ratio = self.cfg.layout.master_ratio;
             ws.master_count = self.cfg.layout.master_count;
             self.workspaces.push(ws);
         }
+        let area = self.work_area();
+        let (gi, go) = self.gaps();
+        for rule in self.cfg.workspace_rules.clone() {
+            let ws = &mut self.workspaces[rule.index - 1];
+            ws.name = rule.name.clone().unwrap_or_else(|| rule.index.to_string());
+            if let Some(kind) = rule.layout.as_deref().and_then(LayoutKind::parse) {
+                ws.set_layout(kind, area, gi, go);
+            }
+        }
+        self.restart_modules();
+        self.clock_due = None;
         self.relayout();
     }
 
@@ -199,7 +231,49 @@ impl App {
 
     /// The screen area available to panes (everything but the bar).
     pub fn work_area(&self) -> Rect {
-        Rect::new(0, 0, self.cols, self.rows)
+        match self.bar_rect() {
+            Some(bar) if bar.y == 0 => Rect::new(0, 1, self.cols, self.rows - 1),
+            Some(_) => Rect::new(0, 0, self.cols, self.rows - 1),
+            None => Rect::new(0, 0, self.cols, self.rows),
+        }
+    }
+
+    /// (Re)start the threads behind custom bar modules.
+    fn restart_modules(&mut self) {
+        let generation = self.module_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = generation;
+        self.module_out = vec![String::new(); self.cfg.bar.modules.len()];
+        if !self.cfg.bar.enabled {
+            return;
+        }
+        let used: Vec<&String> = self.cfg.bar.left.iter().chain(&self.cfg.bar.center).chain(&self.cfg.bar.right).collect();
+        for (i, m) in self.cfg.bar.modules.iter().enumerate() {
+            if used.contains(&&m.name) {
+                crate::util::spawn_module(i, m.command.clone(), m.interval, self.module_gen.clone(), self.notifier.clone());
+            }
+        }
+    }
+
+    /// Open the configured startup programs; a shell on workspace 1 if none.
+    pub fn startup(&mut self) -> Result<(), String> {
+        let rules = self.cfg.workspace_rules.clone();
+        let mut opened_first = false;
+        for rule in rules.iter().filter(|r| !r.startup.is_empty()) {
+            self.active = rule.index - 1;
+            for cmd in &rule.startup {
+                if let Err(e) = self.open_pane(Some(cmd), None, false) {
+                    self.set_status(format!("startup `{cmd}`: {e}"));
+                } else if rule.index == 1 {
+                    opened_first = true;
+                }
+            }
+        }
+        self.active = 0;
+        if !opened_first {
+            self.open_pane(None, None, false)?;
+        }
+        self.relayout();
+        Ok(())
     }
 
     fn gaps(&self) -> (u16, u16) {
@@ -229,25 +303,111 @@ impl App {
         Ok(id)
     }
 
-    /// Open a pane on the active workspace.
+    /// The first window rule whose `command` glob matches `cmd` (whole line or
+    /// program name).
+    fn rule_for_command(&self, cmd: &str) -> Option<crate::config::WindowRule> {
+        let program = cmd.split_whitespace().next().unwrap_or("");
+        let base = program.rsplit('/').next().unwrap_or(program);
+        self.cfg
+            .rules
+            .iter()
+            .find(|r| r.command.as_deref().is_some_and(|g| crate::util::glob(g, cmd) || crate::util::glob(g, base)))
+            .cloned()
+    }
+
+    /// Open a pane on the active workspace (or where a window rule sends it).
     pub fn open_pane(&mut self, command: Option<&str>, split: Option<SplitHint>, floating: bool) -> Result<PaneId, String> {
+        let rule = command.and_then(|c| self.rule_for_command(c)).unwrap_or_default();
+        let target = match rule.workspace {
+            Some(n) if n >= 1 => {
+                self.ensure_workspace(n - 1)?;
+                n - 1
+            }
+            _ => self.active,
+        };
+        let floating = floating || rule.floating == Some(true);
         let id = self.spawn_pane(command)?;
         let area = self.work_area();
         let (gi, go) = self.gaps();
-        let ws = self.ws_mut();
+        let ws = &mut self.workspaces[target];
         if floating || ws.layout == LayoutKind::Floating {
-            let rect = ws.cascade_rect(area);
+            let mut rect = ws.cascade_rect(area);
+            if rule.width.is_some() || rule.height.is_some() {
+                let w = rule.width.unwrap_or(rect.w).clamp(8, area.w);
+                let h = rule.height.unwrap_or(rect.h).clamp(3, area.h);
+                rect = Rect::new(area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h);
+            }
             ws.add_floating(id, rect);
         } else {
             ws.add_tiled(id, split.unwrap_or(SplitHint::Auto), area, gi, go);
         }
-        self.scratch_visible = false;
+        if rule.fullscreen == Some(true) {
+            ws.zoomed = true;
+        }
+        if target == self.active {
+            self.scratch_visible = false;
+        } else {
+            self.set_status(format!("opened on workspace {}", target + 1));
+        }
         self.relayout();
         Ok(id)
     }
 
+    /// Apply title-matching window rules once per pane.
+    fn apply_title_rules(&mut self, id: PaneId) {
+        let Some(pane) = self.panes.get(&id) else { return };
+        if pane.title_rule_applied {
+            return;
+        }
+        let title = pane.title.clone();
+        let Some(rule) = self.cfg.rules.iter().find(|r| r.title.as_deref().is_some_and(|g| crate::util::glob(g, &title))).cloned() else {
+            return;
+        };
+        if let Some(p) = self.panes.get_mut(&id) {
+            p.title_rule_applied = true;
+        }
+        let Some(wi) = self.workspaces.iter().position(|w| w.contains(id)) else { return };
+        let area = self.work_area();
+        let (gi, go) = self.gaps();
+        if let Some(f) = rule.floating
+            && f != self.workspaces[wi].is_floating(id)
+        {
+            self.workspaces[wi].toggle_floating(id, area, gi, go);
+            if f && (rule.width.is_some() || rule.height.is_some()) {
+                let w = rule.width.unwrap_or(area.w * 3 / 5).clamp(8, area.w);
+                let h = rule.height.unwrap_or(area.h * 3 / 5).clamp(3, area.h);
+                let rect = Rect::new(area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h);
+                self.workspaces[wi].set_float_rect(id, rect, area);
+            }
+        }
+        if rule.fullscreen == Some(true) {
+            self.workspaces[wi].focus(id);
+            self.workspaces[wi].zoomed = true;
+        }
+        if let Some(n) = rule.workspace
+            && n >= 1
+            && n - 1 != wi
+            && self.ensure_workspace(n - 1).is_ok()
+        {
+            let floating_rect = self.workspaces[wi].floating.iter().find(|f| f.id == id).map(|f| f.rect);
+            self.workspaces[wi].remove(id);
+            let target = &mut self.workspaces[n - 1];
+            match floating_rect {
+                Some(r) => target.add_floating(id, r),
+                None => {
+                    target.tree.push(id, area);
+                    target.focus(id);
+                }
+            }
+        }
+        self.relayout();
+    }
+
     /// Remove a pane from wherever it lives and drop it (killing its process).
     fn remove_pane(&mut self, id: PaneId) {
+        if self.copy.as_ref().is_some_and(|c| c.pane == id) {
+            self.copy = None;
+        }
         if self.scratch == Some(id) {
             self.scratch = None;
             self.scratch_visible = false;
@@ -302,6 +462,7 @@ impl App {
     }
 
     /// Repaint everything on the next frame (e.g. after a client attaches).
+    #[allow(dead_code)] // used by the server from milestone 7
     pub fn invalidate(&mut self) {
         self.renderer.invalidate();
         self.dirty = true;
@@ -333,6 +494,22 @@ impl App {
     }
 
     fn handle_key(&mut self, k: KeyEvent) {
+        if self.palette.is_some() {
+            self.palette_key(k);
+            return;
+        }
+        if self.copy.is_some() {
+            // Bindings using the modifier still work; everything else drives copy mode.
+            if k.mods.contains(self.modkey) && !self.keymap.is_pending() {
+                let feed = self.keymap.feed(k);
+                if let Feed::Run(cmd) = feed {
+                    self.run(cmd);
+                }
+                return;
+            }
+            self.copy_key(k);
+            return;
+        }
         if self.cfg.input.modal {
             if Some(k) == self.mode_key && !self.command_keymap.is_pending() {
                 self.set_mode(if self.mode == InputMode::Normal { InputMode::Command } else { InputMode::Normal });
@@ -432,6 +609,10 @@ impl App {
     }
 
     fn paste(&mut self, data: &[u8]) {
+        if self.palette.is_some() {
+            self.palette_paste(data);
+            return;
+        }
         if let Some(p) = self.focused_pane_mut() {
             p.scroll_to_bottom();
             if p.mode().contains(TermMode::BRACKETED_PASTE) {
@@ -459,12 +640,16 @@ impl App {
         match msg {
             LoopMsg::PtyData(id, data) => {
                 let Some(p) = self.panes.get_mut(&id) else { return };
+                let mut title_changed = false;
                 for ev in p.process(&data) {
                     match ev {
                         PaneEvent::Clipboard(text) => self.out.extend_from_slice(osc52(&text).as_bytes()),
                         PaneEvent::Bell => self.out.push(0x07),
-                        PaneEvent::TitleChanged => {}
+                        PaneEvent::TitleChanged => title_changed = true,
                     }
+                }
+                if title_changed && !self.cfg.rules.is_empty() {
+                    self.apply_title_rules(id);
                 }
                 self.dirty = true;
             }
@@ -473,7 +658,15 @@ impl App {
                     self.remove_pane(id);
                 }
             }
-            LoopMsg::Module(..) => {}
+            LoopMsg::Module(i, generation, text) => {
+                if generation == self.module_gen.load(Ordering::SeqCst)
+                    && let Some(slot) = self.module_out.get_mut(i)
+                    && *slot != text
+                {
+                    *slot = text;
+                    self.dirty = true;
+                }
+            }
         }
     }
 
@@ -496,6 +689,9 @@ impl App {
         }
         if let Some(t) = self.seq_at {
             min(t + self.seq_timeout());
+        }
+        if let Some(t) = self.clock_due {
+            min(t);
         }
         d
     }
@@ -528,6 +724,13 @@ impl App {
         {
             self.status = None;
             self.dirty = true;
+        }
+        if self.clock_due.is_none_or(|t| now >= t) {
+            let has_clock = self.cfg.bar.enabled && [&self.cfg.bar.left, &self.cfg.bar.center, &self.cfg.bar.right].iter().any(|v| v.iter().any(|m| m == "clock"));
+            self.clock_due = has_clock.then(|| now + crate::util::until_clock_tick(&self.cfg.bar.clock_format));
+            if has_clock {
+                self.dirty = true;
+            }
         }
         self.report_focus_change();
         if self.dirty && self.last_frame.is_none_or(|t| now >= t + self.frame_interval()) {

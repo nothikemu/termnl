@@ -65,7 +65,6 @@ pub struct SpawnOptions<'a> {
 }
 
 pub struct Pane {
-    pub id: PaneId,
     pub term: Term<Listener>,
     parser: ansi::Processor,
     listener: Listener,
@@ -153,7 +152,6 @@ impl Pane {
         let term = Term::new(config, &Size { cols: cols as usize, rows: rows as usize }, listener.clone());
 
         Ok(Pane {
-            id,
             term,
             parser: ansi::Processor::new(),
             listener,
@@ -261,10 +259,6 @@ impl Pane {
     pub fn cwd(&self) -> Option<PathBuf> {
         let pid = self.master.process_group_leader()?;
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
-    }
-
-    pub fn kill(&mut self) {
-        let _ = self.child.kill();
     }
 
     /// Draw the visible part of the grid into `frame` at `area` (clipped to `clip`).

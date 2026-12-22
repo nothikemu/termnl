@@ -1,9 +1,6 @@
 //! termnl: a tiling terminal multiplexer that runs inside any terminal.
 
-// Drawing helpers land before the code that uses them (milestones 2-5).
-// TODO(milestone 5): remove this allow.
-#![allow(dead_code)]
-
+#[allow(dead_code)] // tweens are used from milestone 6 (animations)
 mod anim;
 mod app;
 mod cli;
@@ -21,6 +18,7 @@ mod render;
 mod runner;
 mod theme;
 mod tty;
+mod util;
 mod workspace;
 
 use cli::Action;

@@ -20,7 +20,6 @@ pub struct Placement {
 
 #[derive(Clone, Debug)]
 pub struct Workspace {
-    pub index: usize,
     pub name: String,
     pub layout: LayoutKind,
     pub tree: Tree,
@@ -36,9 +35,8 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(index: usize, name: String, layout: LayoutKind) -> Workspace {
+    pub fn new(name: String, layout: LayoutKind) -> Workspace {
         Workspace {
-            index,
             name,
             layout,
             tree: Tree::new(),
@@ -247,7 +245,7 @@ mod tests {
 
     #[test]
     fn focus_falls_back_to_previous() {
-        let mut ws = Workspace::new(0, "1".into(), LayoutKind::Dwindle);
+        let mut ws = Workspace::new("1".into(), LayoutKind::Dwindle);
         ws.add_tiled(1, SplitHint::Auto, AREA, 0, 0);
         ws.add_tiled(2, SplitHint::Auto, AREA, 0, 0);
         ws.add_tiled(3, SplitHint::Auto, AREA, 0, 0);
@@ -259,7 +257,7 @@ mod tests {
 
     #[test]
     fn toggle_floating_round_trip() {
-        let mut ws = Workspace::new(0, "1".into(), LayoutKind::Dwindle);
+        let mut ws = Workspace::new("1".into(), LayoutKind::Dwindle);
         ws.add_tiled(1, SplitHint::Auto, AREA, 0, 0);
         ws.add_tiled(2, SplitHint::Auto, AREA, 0, 0);
         ws.toggle_floating(2, AREA, 0, 0);
@@ -270,12 +268,12 @@ mod tests {
         assert!(pl.last().unwrap().floating);
         ws.toggle_floating(2, AREA, 0, 0);
         assert!(!ws.is_floating(2));
-        assert_eq!(ws.tree.len(), 2);
+        assert_eq!(ws.tree.leaves().len(), 2);
     }
 
     #[test]
     fn floating_layout_keeps_geometry_and_back() {
-        let mut ws = Workspace::new(0, "1".into(), LayoutKind::Dwindle);
+        let mut ws = Workspace::new("1".into(), LayoutKind::Dwindle);
         ws.add_tiled(1, SplitHint::Auto, AREA, 0, 0);
         ws.add_tiled(2, SplitHint::Auto, AREA, 0, 0);
         ws.set_layout(LayoutKind::Floating, AREA, 0, 0);
@@ -284,13 +282,13 @@ mod tests {
         assert_eq!(pl.len(), 2);
         assert_eq!(pl.iter().find(|p| p.id == 1).unwrap().rect, Rect::new(0, 0, 50, 40));
         ws.set_layout(LayoutKind::Grid, AREA, 0, 0);
-        assert_eq!(ws.tree.len(), 2);
+        assert_eq!(ws.tree.leaves().len(), 2);
         assert!(ws.floating.is_empty());
     }
 
     #[test]
     fn zoom_shows_only_focused() {
-        let mut ws = Workspace::new(0, "1".into(), LayoutKind::Dwindle);
+        let mut ws = Workspace::new("1".into(), LayoutKind::Dwindle);
         ws.add_tiled(1, SplitHint::Auto, AREA, 0, 0);
         ws.add_tiled(2, SplitHint::Auto, AREA, 0, 0);
         ws.zoomed = true;
@@ -300,7 +298,7 @@ mod tests {
 
     #[test]
     fn floats_stay_on_screen() {
-        let mut ws = Workspace::new(0, "1".into(), LayoutKind::Dwindle);
+        let mut ws = Workspace::new("1".into(), LayoutKind::Dwindle);
         ws.add_floating(1, Rect::new(10, 10, 30, 10));
         ws.move_float(1, 500, -5, AREA);
         assert_eq!(ws.floating[0].rect, Rect::new(70, 0, 30, 10));

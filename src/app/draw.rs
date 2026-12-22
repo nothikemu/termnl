@@ -34,7 +34,19 @@ impl App {
             let pl = Placement { id, rect: r, floating: true };
             self.draw_pane(&mut frame, &pl, true, screen);
         }
-        self.draw_status(&mut frame);
+        if self.cfg.bar.enabled {
+            self.draw_bar(&mut frame);
+        } else {
+            self.draw_status(&mut frame);
+        }
+        if let Some(id) = self.copy.as_ref().map(|c| c.pane)
+            && let Some(pl) = self.placements.iter().find(|p| p.id == id).copied().or_else(|| {
+                (self.scratch == Some(id) && self.scratch_visible).then(|| Placement { id, rect: self.scratch_rect().unwrap_or_default(), floating: true })
+            })
+        {
+            self.draw_copy_prompt(&mut frame, pl.rect);
+        }
+        self.draw_palette(&mut frame);
         self.frame = frame;
     }
 
@@ -49,7 +61,8 @@ impl App {
             let c = r.intersect(&clip);
             frame.fill(c, ' ', Style::default());
         }
-        pane.draw(frame, inner, clip, focused, None);
+        let highlight = self.copy_highlight(pl.id);
+        pane.draw(frame, inner, clip, focused, highlight.as_ref().map(|h| &h[..]));
         // Only the focused pane may own the cursor; a pane drawn later must not
         // steal it, and one drawn over it hides it.
         if let Some(cur) = frame.cursor

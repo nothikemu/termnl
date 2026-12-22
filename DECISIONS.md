@@ -42,3 +42,16 @@ Ambiguities resolved with a sensible default. Newest at the bottom.
     to termnl, never to the program, so a pane can be focused from inside vim.
     Scrolling over a full-screen program without mouse support sends arrow
     keys (alternate scroll), like most terminals.
+13. **Bar shows workspaces 1..count always** (active highlighted, occupied
+    brighter, empty dim), plus any higher-numbered workspace that has panes.
+14. **Window rules** apply when a pane opens (matched on its program) or the
+    first time its title matches (`title`), never again for that pane, so a
+    rule can't fight the user moving the pane afterwards.
+15. **Startup programs** from `[[workspace]] startup` open when a session is
+    created; a plain shell opens on workspace 1 unless startup already put
+    something there.
+16. **Palette and copy mode**: the palette lists panes, commands, layouts,
+    workspaces and themes; Enter on text that matches nothing runs it as a
+    command line. Copy mode reuses alacritty's vi cursor and regex search;
+    yank sends OSC 52 to the host terminal. Keys with the modifier still run
+    bindings while in copy mode.

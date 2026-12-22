@@ -75,8 +75,19 @@ impl App {
             Command::SendTo(n) => self.send_to_workspace(n - 1, false)?,
             Command::MoveTo(n) => self.send_to_workspace(n - 1, true)?,
             Command::Scratchpad => self.toggle_scratchpad()?,
-            Command::Palette | Command::CopyMode | Command::Search => {
-                return Err("not available yet".into());
+            Command::Palette => self.open_palette(),
+            Command::CopyMode => self.enter_copy_mode(false)?,
+            Command::Search => self.enter_copy_mode(true)?,
+            Command::FocusPane(id) => {
+                let wi = self.workspaces.iter().position(|w| w.contains(id)).ok_or_else(|| format!("no pane {id}"))?;
+                self.switch_workspace(wi)?;
+                self.focus_id(id);
+            }
+            Command::Theme(name) => {
+                let mut t = crate::theme::Theme::load(&name, &crate::config::config_dir().join("themes"))?;
+                t.apply_overrides(&self.cfg.colors)?;
+                self.theme = t;
+                self.set_status(format!("theme: {name}"));
             }
             Command::Scroll(n) => {
                 if let Some(p) = self.focused_pane_mut() {
@@ -226,14 +237,14 @@ impl App {
         Ok(())
     }
 
-    fn ensure_workspace(&mut self, index: usize) -> Result<(), String> {
+    pub(super) fn ensure_workspace(&mut self, index: usize) -> Result<(), String> {
         if index >= MAX_WORKSPACES {
             return Err(format!("workspace {} is out of range (1-{MAX_WORKSPACES})", index + 1));
         }
         let default_layout = LayoutKind::parse(&self.cfg.layout.default).unwrap_or(LayoutKind::Dwindle);
         while self.workspaces.len() <= index {
             let i = self.workspaces.len();
-            let mut ws = Workspace::new(i, (i + 1).to_string(), default_layout);
+            let mut ws = Workspace::new((i + 1).to_string(), default_layout);
             ws.master_ratio = self.cfg.layout.master_ratio;
             ws.master_count = self.cfg.layout.master_count;
             self.workspaces.push(ws);

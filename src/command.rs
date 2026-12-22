@@ -21,6 +21,8 @@ pub enum Command {
     Close,
     Focus(Direction),
     FocusCycle(i32),
+    /// Focus a pane by id, switching workspace if needed.
+    FocusPane(u32),
     /// Swap the focused pane with its neighbor (or nudge a floating pane).
     Move(Direction),
     Resize(Direction, i32),
@@ -48,6 +50,8 @@ pub enum Command {
     SendKeys(String),
     Mode(ModeArg),
     Rename(String),
+    /// Switch theme for this session (until the next config reload).
+    Theme(String),
     Reload,
     Quit,
     // Queries (useful from `termnl msg`).
@@ -70,6 +74,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("new-float", "[program…]", "Open a floating pane"),
     ("close", "", "Close the focused pane"),
     ("focus", "left|right|up|down|next|prev", "Move focus"),
+    ("focus-pane", "ID", "Focus a pane by id (see list-panes)"),
     ("move", "left|right|up|down", "Swap the focused pane with its neighbor"),
     ("resize", "left|right|up|down [cells]", "Move the nearest border"),
     ("fullscreen", "", "Toggle fullscreen for the focused pane"),
@@ -90,6 +95,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("send-keys", "text", "Type text into the focused pane"),
     ("mode", "normal|command|toggle", "Switch input mode (modal input)"),
     ("rename", "name", "Rename the current workspace"),
+    ("theme", "name", "Switch theme for this session"),
     ("reload", "", "Reload the config file"),
     ("quit", "", "End the session and close every pane"),
     ("list-panes", "", "Print panes (for termnl msg)"),
@@ -138,6 +144,10 @@ impl Command {
                 Some("prev" | "previous") => Command::FocusCycle(-1),
                 other => Command::Focus(dir(other)?),
             },
+            "focus-pane" => {
+                let s = a0.ok_or("focus-pane needs a pane id")?;
+                Command::FocusPane(s.parse().map_err(|_| format!("`{s}` is not a pane id"))?)
+            }
             "move" | "swap" => Command::Move(dir(a0)?),
             "resize" => {
                 let d = dir(a0)?;
@@ -192,6 +202,7 @@ impl Command {
                 Some(m) => return Err(format!("unknown mode `{m}` (normal, command, toggle)")),
             },
             "rename" | "rename-workspace" => Command::Rename(rest_opt.ok_or("rename needs a name")?),
+            "theme" => Command::Theme(a0.ok_or("theme needs a name")?.to_string()),
             "reload" | "reload-config" => Command::Reload,
             "quit" | "kill-session" | "exit" => Command::Quit,
             "list-panes" | "panes" => Command::ListPanes,
@@ -273,7 +284,8 @@ mod tests {
                 "master" => format!("{name} inc"),
                 "workspace" | "send" | "move-to" => format!("{name} 2"),
                 "scroll" => format!("{name} up"),
-                "exec" | "send-keys" | "rename" => format!("{name} x"),
+                "exec" | "send-keys" | "rename" | "theme" => format!("{name} x"),
+                "focus-pane" => format!("{name} 1"),
                 "mode" => format!("{name} toggle"),
                 _ => name.to_string(),
             };

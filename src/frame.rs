@@ -37,29 +37,6 @@ impl Color {
         }
         names.iter().position(|n| *n == lower).map(|i| Color::Indexed(i as u8))
     }
-
-    pub fn lerp(self, other: Color, t: f32) -> Color {
-        match (self.rgb(), other.rgb()) {
-            (Some(a), Some(b)) => {
-                let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-                Color::Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
-            }
-            _ => {
-                if t < 0.5 {
-                    self
-                } else {
-                    other
-                }
-            }
-        }
-    }
-
-    fn rgb(self) -> Option<(u8, u8, u8)> {
-        match self {
-            Color::Rgb(r, g, b) => Some((r, g, b)),
-            _ => None,
-        }
-    }
 }
 
 /// Text attributes (bit set).
@@ -181,9 +158,6 @@ impl Rect {
         let b = self.bottom().min(o.bottom());
         Rect { x, y, w: r.saturating_sub(x), h: b.saturating_sub(y) }
     }
-    pub fn center(&self) -> (u16, u16) {
-        (self.x + self.w / 2, self.y + self.h / 2)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -272,15 +246,6 @@ impl Frame {
         (x < self.w && y < self.h).then(|| &self.cells[self.idx(x, y)])
     }
 
-    pub fn get_mut(&mut self, x: u16, y: u16) -> Option<&mut Cell> {
-        if x < self.w && y < self.h {
-            let i = self.idx(x, y);
-            Some(&mut self.cells[i])
-        } else {
-            None
-        }
-    }
-
     /// Put a cell, keeping wide characters consistent: overwriting half of a
     /// wide character blanks the other half.
     pub fn put(&mut self, x: u16, y: u16, cell: Cell) {
@@ -344,17 +309,6 @@ impl Frame {
         for y in r.y..r.bottom() {
             for x in r.x..r.right() {
                 self.put(x, y, Cell::styled(ch, style));
-            }
-        }
-    }
-
-    /// Set the background of every cell in `r` without touching the text.
-    pub fn tint_bg(&mut self, r: Rect, bg: Color) {
-        let r = r.intersect(&self.area());
-        for y in r.y..r.bottom() {
-            for x in r.x..r.right() {
-                let i = self.idx(x, y);
-                self.cells[i].bg = bg;
             }
         }
     }

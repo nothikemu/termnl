@@ -331,19 +331,16 @@ impl App {
         }
     }
 
-    // The bar arrives in milestone 5.
+    fn handle_overlay_mouse(&mut self, ev: MouseEvent) -> bool {
+        self.palette_mouse(ev)
+    }
+
     pub(super) fn bar_rect(&self) -> Option<Rect> {
-        None
-    }
-
-    fn bar_click(&mut self, _x: u16) {}
-
-    fn bar_workspace_at(&self, _x: u16) -> Option<usize> {
-        None
-    }
-
-    fn handle_overlay_mouse(&mut self, _ev: MouseEvent) -> bool {
-        false
+        if !self.cfg.bar.enabled || self.rows < 3 {
+            return None;
+        }
+        let y = if self.cfg.bar.position == "bottom" { self.rows - 1 } else { 0 };
+        Some(Rect::new(0, y, self.cols, 1))
     }
 }
 
