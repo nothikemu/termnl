@@ -19,7 +19,7 @@ const SIGNAL: Token = Token(1);
 const WAKER: Token = Token(2);
 
 /// Take over the terminal and run a session in this process until it ends.
-pub fn run_local() -> crate::error::Result<Exit> {
+pub fn run_local(cfg: crate::config::Config) -> crate::error::Result<Exit> {
     if !tty::is_tty(libc::STDIN_FILENO) {
         return Err(crate::err!("termnl needs a terminal on stdin"));
     }
@@ -37,7 +37,7 @@ pub fn run_local() -> crate::error::Result<Exit> {
     let guard = tty::TerminalGuard::take_over()?;
     tty::set_nonblocking(libc::STDIN_FILENO, true)?;
 
-    let mut app = App::new(cols, rows, crate::config::Config::default(), notifier);
+    let mut app = App::new(cols, rows, cfg, notifier);
     app.open_pane(None, None, false).map_err(crate::error::Error)?;
 
     let stdin_fd = libc::STDIN_FILENO;

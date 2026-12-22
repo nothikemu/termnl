@@ -369,3 +369,243 @@ pub fn config_dir() -> PathBuf {
 pub fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
+
+/// A config problem with its location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError {
+    pub path: PathBuf,
+    /// 1-based; 0 when unknown.
+    pub line: usize,
+    pub col: usize,
+    pub msg: String,
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.line > 0 {
+            write!(f, "{}:{}:{}: {}", self.path.display(), self.line, self.col, self.msg)
+        } else {
+            write!(f, "{}: {}", self.path.display(), self.msg)
+        }
+    }
+}
+
+fn line_col(src: &str, offset: usize) -> (usize, usize) {
+    let offset = offset.min(src.len());
+    let before = &src[..offset];
+    let line = before.matches('\n').count() + 1;
+    let col = before.rfind('\n').map_or(offset, |i| offset - i - 1) + 1;
+    (line, col)
+}
+
+/// Find the line where `needle` appears (as a quoted string first, then bare),
+/// optionally only after the `[section]` header.
+fn locate(src: &str, section: Option<&str>, needle: &str) -> (usize, usize) {
+    let start = section
+        .and_then(|s| {
+            let header = format!("[{s}]");
+            let array = format!("[[{s}]]");
+            src.find(&array).or_else(|| src.find(&header))
+        })
+        .unwrap_or(0);
+    let hay = &src[start..];
+    for pat in [format!("\"{needle}\""), format!("'{needle}'"), needle.to_string()] {
+        // Skip matches inside comments.
+        let mut from = 0;
+        while let Some(i) = hay[from..].find(&pat) {
+            let at = start + from + i;
+            let line_start = src[..at].rfind('\n').map_or(0, |p| p + 1);
+            if !src[line_start..at].contains('#') {
+                return line_col(src, at);
+            }
+            from += i + pat.len();
+        }
+    }
+    if start > 0 { line_col(src, start) } else { (0, 0) }
+}
+
+/// Parse and validate config text. `path` is only used in messages.
+pub fn parse(src: &str, path: &Path) -> Result<Config, ConfigError> {
+    let cfg: Config = toml::from_str(src).map_err(|e| {
+        let (line, col) = e.span().map(|s| line_col(src, s.start)).unwrap_or((0, 0));
+        ConfigError { path: path.to_path_buf(), line, col, msg: e.message().trim().to_string() }
+    })?;
+    validate(&cfg).map_err(|(section, needle, msg)| {
+        let (line, col) = locate(src, section, &needle);
+        ConfigError { path: path.to_path_buf(), line, col, msg }
+    })?;
+    Ok(cfg)
+}
+
+/// Load the config file; a missing file means defaults.
+pub fn load(path: &Path) -> Result<Config, ConfigError> {
+    match std::fs::read_to_string(path) {
+        Ok(src) => parse(&src, path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(ConfigError { path: path.to_path_buf(), line: 0, col: 0, msg: format!("cannot read: {e}") }),
+    }
+}
+
+type Invalid = (Option<&'static str>, String, String);
+
+fn one_of(section: &'static str, key: &str, value: &str, allowed: &[&str]) -> Result<(), Invalid> {
+    if allowed.contains(&value) {
+        Ok(())
+    } else {
+        Err((Some(section), value.to_string(), format!("{section}.{key} = \"{value}\" is not valid; use one of: {}", allowed.join(", "))))
+    }
+}
+
+/// Semantic checks that serde can't express. Returns (section, text to
+/// locate, message).
+fn validate(cfg: &Config) -> Result<(), Invalid> {
+    use crate::command::Command;
+    use crate::keymap;
+    use crate::layout::LayoutKind;
+
+    let modkey = keymap::parse_modifier(&cfg.input.modifier)
+        .map_err(|e| (Some("input"), cfg.input.modifier.clone(), format!("input.modifier: {e}")))?;
+    if !cfg.input.leader.is_empty() {
+        crate::keys::parse_chord(&cfg.input.leader, modkey)
+            .map_err(|e| (Some("input"), cfg.input.leader.clone(), format!("input.leader: {e}")))?;
+    }
+    crate::keys::parse_chord(&cfg.input.command_mode_key, modkey)
+        .map_err(|e| (Some("input"), cfg.input.command_mode_key.clone(), format!("input.command_mode_key: {e}")))?;
+    one_of("appearance", "corners", &cfg.appearance.corners, &["rounded", "square", "heavy", "double"])?;
+    if cfg.appearance.border > 1 {
+        return Err((Some("appearance"), "border".into(), "appearance.border must be 0 or 1".into()));
+    }
+    one_of("bar", "position", &cfg.bar.position, &["top", "bottom"])?;
+    if LayoutKind::parse(&cfg.layout.default).is_none() {
+        return Err((Some("layout"), cfg.layout.default.clone(), format!("unknown layout `{}` (dwindle, master-stack, grid, monocle, floating)", cfg.layout.default)));
+    }
+    for l in &cfg.layout.cycle {
+        if LayoutKind::parse(l).is_none() {
+            return Err((Some("layout"), l.clone(), format!("layout.cycle: unknown layout `{l}`")));
+        }
+    }
+    if !(0.05..=0.95).contains(&cfg.layout.master_ratio) {
+        return Err((Some("layout"), "master_ratio".into(), "layout.master_ratio must be between 0.05 and 0.95".into()));
+    }
+    crate::anim::Easing::parse(&cfg.animations.easing)
+        .map_err(|e| (Some("animations"), cfg.animations.easing.clone(), format!("animations.easing: {e}")))?;
+    if cfg.workspaces.count == 0 || cfg.workspaces.count > 99 {
+        return Err((Some("workspaces"), "count".into(), "workspaces.count must be between 1 and 99".into()));
+    }
+    if !(0.1..=1.0).contains(&cfg.scratchpad.width) || !(0.1..=1.0).contains(&cfg.scratchpad.height) {
+        return Err((Some("scratchpad"), "width".into(), "scratchpad.width and height are fractions between 0.1 and 1.0".into()));
+    }
+    for w in &cfg.workspace_rules {
+        if w.index == 0 || w.index > 99 {
+            return Err((Some("workspace"), format!("index = {}", w.index), format!("[[workspace]] index {} must be between 1 and 99", w.index)));
+        }
+        if let Some(l) = &w.layout
+            && LayoutKind::parse(l).is_none()
+        {
+            return Err((Some("workspace"), l.clone(), format!("[[workspace]] {}: unknown layout `{l}`", w.index)));
+        }
+    }
+    for r in &cfg.rules {
+        if r.command.is_none() && r.title.is_none() {
+            return Err((Some("rule"), "[[rule]]".into(), "every [[rule]] needs `command` or `title` to match on".into()));
+        }
+    }
+    let known_modules = ["workspaces", "layout", "mode", "title", "clock", "session"];
+    for m in cfg.bar.left.iter().chain(&cfg.bar.center).chain(&cfg.bar.right) {
+        if !known_modules.contains(&m.as_str()) && !cfg.bar.modules.iter().any(|x| &x.name == m) {
+            return Err((Some("bar"), m.clone(), format!("unknown bar module `{m}`; built-in: {}, or define it with [[bar.module]]", known_modules.join(", "))));
+        }
+    }
+    for (keys, cmd) in cfg.binds.iter().chain(&cfg.command_binds) {
+        let leader = (!cfg.input.leader.is_empty()).then(|| crate::keys::parse_chord(&cfg.input.leader, modkey).ok()).flatten();
+        keymap::parse_sequence(keys, modkey, leader).map_err(|e| (Some("binds"), keys.clone(), format!("binding \"{keys}\": {e}")))?;
+        if cmd != "none" {
+            Command::parse(cmd).map_err(|e| (Some("binds"), keys.clone(), format!("binding \"{keys}\" = \"{cmd}\": {e}")))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_text_matches_defaults() {
+        let cfg = parse(DEFAULT_CONFIG, Path::new("default.toml")).unwrap();
+        assert_eq!(cfg, Config::default());
+    }
+
+    #[test]
+    fn empty_file_is_default() {
+        assert_eq!(parse("", Path::new("x")).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn syntax_errors_have_line_and_column() {
+        let src = "theme = \"nord\"\n[general]\nscrollback = \"lots\"\n";
+        let e = parse(src, Path::new("/c.toml")).unwrap_err();
+        assert_eq!((e.line, e.col), (3, 14), "{e}");
+        assert!(e.to_string().starts_with("/c.toml:3:14: "), "{e}");
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        let e = parse("[appearance]\ngap = 2\n", Path::new("c")).unwrap_err();
+        assert_eq!(e.line, 2);
+        assert!(e.msg.contains("unknown field `gap`"), "{}", e.msg);
+    }
+
+    #[test]
+    fn semantic_errors_point_at_the_line() {
+        let src = "[binds]\n\"mod+t\" = \"new-pane\"\n\"mod+x\" = \"explode\"\n";
+        let e = parse(src, Path::new("c")).unwrap_err();
+        assert_eq!(e.line, 3, "{e}");
+        assert!(e.msg.contains("unknown command `explode`"), "{}", e.msg);
+
+        let src = "[bar]\nposition = \"left\"\n";
+        let e = parse(src, Path::new("c")).unwrap_err();
+        assert_eq!(e.line, 2);
+        assert!(e.msg.contains("top, bottom"));
+
+        let src = "# \"mod+q\" in a comment\n[binds]\n\"mod+hyper+q\" = \"close\"\n";
+        let e = parse(src, Path::new("c")).unwrap_err();
+        assert_eq!(e.line, 3, "{e}");
+    }
+
+    #[test]
+    fn full_example_parses() {
+        let src = r##"
+theme = "gruvbox"
+[input]
+modifier = "ctrl+alt"
+leader = "ctrl+a"
+[appearance]
+gaps_in = 1
+corners = "square"
+[colors]
+accent = "#ff0000"
+[bar]
+right = ["load", "clock"]
+[[bar.module]]
+name = "load"
+command = "cat /proc/loadavg"
+[[workspace]]
+index = 2
+layout = "grid"
+startup = ["htop"]
+[[rule]]
+command = "htop"
+floating = true
+[binds]
+"leader c" = "new-pane"
+"mod+g s" = "exec git status"
+"mod+q" = "none"
+"##;
+        let cfg = parse(src, Path::new("c")).unwrap();
+        assert_eq!(cfg.theme, "gruvbox");
+        assert_eq!(cfg.bar.modules[0].interval, 5);
+        assert_eq!(cfg.rules[0].floating, Some(true));
+        assert_eq!(cfg.workspace_rules[0].startup, vec!["htop"]);
+    }
+}

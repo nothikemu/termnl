@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 use alacritty_terminal::term::TermMode;
 
 use crate::command::Command;
-use crate::config::{Config, DEFAULT_BINDS};
+use crate::config::Config;
 use crate::frame::{Frame, Rect};
 use crate::input::{InputEvent, Parser};
-use crate::keys::{self, KeyEvent, Mods};
+use crate::keymap::{self, Feed, Keymap};
+use crate::keys::{self, Key, KeyEvent, Mods};
 use crate::layout::{Divider, LayoutKind, SplitHint};
 use crate::notify::{LoopMsg, Notifier, PaneId};
 use crate::pane::{Pane, PaneEvent, SpawnOptions};
@@ -24,6 +25,14 @@ use crate::workspace::{Placement, Workspace};
 const ESC_TIMEOUT: Duration = Duration::from_millis(25);
 /// How long transient messages stay in the bar.
 const STATUS_TIME: Duration = Duration::from_secs(4);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMode {
+    /// Keys go to programs (modal input only).
+    Normal,
+    /// Keys run window-management commands (modal input only).
+    Command,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
@@ -60,7 +69,14 @@ pub struct App {
     /// Geometry of the active workspace from the last layout pass.
     placements: Vec<Placement>,
     dividers: Vec<Divider>,
-    binds: HashMap<KeyEvent, Command>,
+    keymap: Keymap,
+    command_keymap: Keymap,
+    mode: InputMode,
+    mode_key: Option<KeyEvent>,
+    /// When the current multi-key sequence started.
+    seq_at: Option<Instant>,
+    /// The host terminal speaks the kitty keyboard protocol and we enabled it.
+    kitty: bool,
     status: Option<(String, Instant)>,
 }
 
@@ -91,7 +107,12 @@ impl App {
             exit: None,
             placements: Vec::new(),
             dividers: Vec::new(),
-            binds: HashMap::new(),
+            keymap: Keymap::default(),
+            command_keymap: Keymap::default(),
+            mode: InputMode::Normal,
+            mode_key: None,
+            seq_at: None,
+            kitty: false,
             status: None,
         };
         app.apply_config();
@@ -100,12 +121,37 @@ impl App {
 
     /// (Re)apply settings from `self.cfg`.
     fn apply_config(&mut self) {
-        self.modkey = Mods::ALT;
-        self.binds.clear();
-        for (chord, cmd) in DEFAULT_BINDS {
-            if let (Ok(k), Ok(c)) = (keys::parse_chord(chord, self.modkey), Command::parse(cmd)) {
-                self.binds.insert(k, c);
+        let mut problems = Vec::new();
+        self.modkey = keymap::parse_modifier(&self.cfg.input.modifier).unwrap_or_else(|e| {
+            problems.push(format!("input.modifier: {e}"));
+            Mods::ALT
+        });
+        let leader = (!self.cfg.input.leader.is_empty()).then(|| keys::parse_chord(&self.cfg.input.leader, self.modkey).ok()).flatten();
+        let input = &self.cfg.input;
+        match Keymap::build(&self.cfg.binds, input.default_binds, self.modkey, leader) {
+            Ok(km) => self.keymap = km,
+            Err(e) => problems.push(e),
+        }
+        match Keymap::build_command_mode(&self.cfg.binds, &self.cfg.command_binds, input.default_binds, self.modkey) {
+            Ok(km) => self.command_keymap = km,
+            Err(e) => problems.push(e),
+        }
+        self.mode_key = keys::parse_chord(&input.command_mode_key, self.modkey).ok();
+        self.mode = InputMode::Normal;
+        self.theme = match crate::theme::Theme::load(&self.cfg.theme, &crate::config::config_dir().join("themes")) {
+            Ok(mut t) => {
+                if let Err(e) = t.apply_overrides(&self.cfg.colors) {
+                    problems.push(format!("[colors] {e}"));
+                }
+                t
             }
+            Err(e) => {
+                problems.push(e);
+                crate::theme::Theme::default()
+            }
+        };
+        if let Some(p) = problems.into_iter().next() {
+            self.set_status(p);
         }
         let count = self.cfg.workspaces.count.max(1);
         let default_layout = LayoutKind::parse(&self.cfg.layout.default).unwrap_or(LayoutKind::Dwindle);
@@ -267,16 +313,81 @@ impl App {
             InputEvent::Key(k) => self.handle_key(k),
             InputEvent::Paste(data) => self.paste(&data),
             InputEvent::SyncOutput(on) => self.renderer.sync = on,
-            InputEvent::Mouse(_) | InputEvent::Focus(_) | InputEvent::KittyKeyboard => {}
+            InputEvent::KittyKeyboard => {
+                if self.cfg.input.kitty_keyboard && !self.kitty {
+                    // Flag 1: disambiguate escape codes (Alt+key, Esc, Ctrl+i vs Tab…).
+                    self.out.extend_from_slice(b"\x1b[>1u");
+                    self.kitty = true;
+                }
+            }
+            InputEvent::Mouse(_) | InputEvent::Focus(_) => {}
         }
     }
 
     fn handle_key(&mut self, k: KeyEvent) {
-        if let Some(cmd) = self.binds.get(&k).cloned() {
-            self.run(cmd);
+        if self.cfg.input.modal {
+            if Some(k) == self.mode_key && !self.command_keymap.is_pending() {
+                self.set_mode(if self.mode == InputMode::Normal { InputMode::Command } else { InputMode::Normal });
+                return;
+            }
+            if self.mode == InputMode::Normal {
+                // Normal mode passes keys through, except leader sequences.
+                let leader = self.keymap_leader();
+                if self.keymap.is_pending() || (leader.is_some() && Some(k) == leader) {
+                    let feed = self.keymap.feed(k);
+                    self.handle_feed(feed);
+                } else {
+                    self.forward_key(k);
+                }
+                return;
+            }
+            if k == KeyEvent::plain(Key::Esc) && !self.command_keymap.is_pending() {
+                self.set_mode(InputMode::Normal);
+                return;
+            }
+            let feed = self.command_keymap.feed(k);
+            // In command mode unbound keys are swallowed.
+            if let Feed::Forward(_) = feed {
+                return;
+            }
+            self.handle_feed(feed);
             return;
         }
-        self.forward_key(k);
+        let feed = self.keymap.feed(k);
+        self.handle_feed(feed);
+    }
+
+    fn handle_feed(&mut self, feed: Feed) {
+        self.seq_at = None;
+        match feed {
+            Feed::Run(cmd) => {
+                self.run(cmd);
+            }
+            Feed::Pending => {
+                self.seq_at = Some(Instant::now());
+                self.dirty = true;
+            }
+            Feed::Forward(keys) => {
+                for k in keys {
+                    self.forward_key(k);
+                }
+            }
+            Feed::Drop => {}
+        }
+    }
+
+    fn keymap_leader(&self) -> Option<KeyEvent> {
+        (!self.cfg.input.leader.is_empty()).then(|| keys::parse_chord(&self.cfg.input.leader, self.modkey).ok()).flatten()
+    }
+
+    fn set_mode(&mut self, mode: InputMode) {
+        self.mode = mode;
+        self.command_keymap.reset();
+        self.dirty = true;
+    }
+
+    fn seq_timeout(&self) -> Duration {
+        Duration::from_millis(self.cfg.input.sequence_timeout_ms.max(50))
     }
 
     fn forward_key(&mut self, k: KeyEvent) {
@@ -350,6 +461,9 @@ impl App {
         if let Some((_, t)) = &self.status {
             min(*t + STATUS_TIME);
         }
+        if let Some(t) = self.seq_at {
+            min(t + self.seq_timeout());
+        }
         d
     }
 
@@ -362,6 +476,19 @@ impl App {
             for ev in self.parser.flush() {
                 self.handle_event(ev);
             }
+        }
+        if let Some(t) = self.seq_at
+            && now >= t + self.seq_timeout()
+        {
+            let feed = if self.cfg.input.modal && self.mode == InputMode::Command {
+                match self.command_keymap.timeout() {
+                    Feed::Forward(_) => Feed::Drop,
+                    f => f,
+                }
+            } else {
+                self.keymap.timeout()
+            };
+            self.handle_feed(feed);
         }
         if let Some((_, t)) = &self.status
             && now >= *t + STATUS_TIME

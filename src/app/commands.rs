@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use super::{App, Exit};
+use super::{App, Exit, InputMode};
 use crate::command::{Command, LayoutArg, ModeArg, unescape};
 use crate::layout::{self, Direction, LayoutKind};
 use crate::workspace::Workspace;
@@ -101,9 +101,17 @@ impl App {
                 let p = self.focused_pane_mut().ok_or("no focused pane")?;
                 p.write(&bytes);
             }
-            Command::Mode(_m) => {
-                let _ = ModeArg::Toggle;
-                return Err("modal input is off (set input.modal = true)".into());
+            Command::Mode(m) => {
+                if !self.cfg.input.modal {
+                    return Err("modal input is off (set input.modal = true)".into());
+                }
+                let mode = match m {
+                    ModeArg::Normal => InputMode::Normal,
+                    ModeArg::Command => InputMode::Command,
+                    ModeArg::Toggle if self.mode == InputMode::Normal => InputMode::Command,
+                    ModeArg::Toggle => InputMode::Normal,
+                };
+                self.set_mode(mode);
             }
             Command::Rename(name) => {
                 self.ws_mut().name = name;
