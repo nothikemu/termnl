@@ -1,0 +1,21 @@
+# termnl theme: catppuccin
+# Copy to ~/.config/termnl/themes/<name>.toml and edit, then set theme = "<name>".
+# Colors: "#rrggbb", "#rgb", 0-255, a name like "bright-blue", or "default".
+active_border = "#89b4fa"
+inactive_border = "#45475a"
+title_active = "#cdd6f4"
+title_inactive = "#6c7086"
+bar_bg = "default"
+bar_fg = "#a6adc8"
+workspace_active_bg = "#89b4fa"
+workspace_active_fg = "#1e1e2e"
+workspace_occupied_fg = "#cdd6f4"
+workspace_empty_fg = "#585b70"
+accent = "#cba6f7"
+palette_bg = "#181825"
+palette_fg = "#cdd6f4"
+palette_match = "#f9e2af"
+palette_selected_bg = "#313244"
+selection_bg = "#45475a"
+mode_bg = "#f38ba8"
+mode_fg = "#1e1e2e"

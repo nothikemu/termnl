@@ -5,15 +5,20 @@
 #![allow(dead_code)]
 
 mod app;
+mod command;
+mod config;
 mod error;
 mod frame;
 mod input;
 mod keys;
+mod layout;
 mod notify;
 mod pane;
 mod render;
 mod runner;
+mod theme;
 mod tty;
+mod workspace;
 
 fn main() {
     if let Err(e) = runner::run_local() {

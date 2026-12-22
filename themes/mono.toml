@@ -1,0 +1,21 @@
+# termnl theme: mono
+# Copy to ~/.config/termnl/themes/<name>.toml and edit, then set theme = "<name>".
+# Colors: "#rrggbb", "#rgb", 0-255, a name like "bright-blue", or "default".
+active_border = "bright-white"
+inactive_border = "bright-black"
+title_active = "bright-white"
+title_inactive = "bright-black"
+bar_bg = "default"
+bar_fg = "white"
+workspace_active_bg = "bright-white"
+workspace_active_fg = "black"
+workspace_occupied_fg = "white"
+workspace_empty_fg = "bright-black"
+accent = "bright-white"
+palette_bg = "default"
+palette_fg = "default"
+palette_match = "bright-white"
+palette_selected_bg = "bright-black"
+selection_bg = "bright-black"
+mode_bg = "bright-white"
+mode_fg = "black"

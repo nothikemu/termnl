@@ -1,0 +1,130 @@
+# termnl configuration
+#
+# Location: ~/.config/termnl/config.toml  (or $XDG_CONFIG_HOME/termnl/config.toml)
+# Every setting is optional; this file lists the defaults. termnl reloads it
+# automatically when you save. Errors show the file, line and what's wrong.
+
+# Built-in themes: catppuccin, gruvbox, nord, tokyonight, mono.
+# Your own themes go in ~/.config/termnl/themes/<name>.toml.
+theme = "catppuccin"
+
+[general]
+shell = ""               # empty: $SHELL, then /bin/sh
+scrollback = 10000       # lines of history per pane
+fps = 120                # frame-rate cap; idle sessions draw nothing
+inherit_cwd = true       # new panes open in the focused pane's directory
+exit_when_empty = true   # end the session when the last pane closes
+
+[input]
+modifier = "alt"         # what `mod` means: alt, ctrl, super, or e.g. "ctrl+alt"
+leader = ""              # optional leader chord, e.g. "ctrl+a"; use as "leader x" in [binds]
+sequence_timeout_ms = 1000   # time allowed between keys of a multi-key binding
+modal = false            # true: keys pass through until you press command_mode_key
+command_mode_key = "ctrl+g"  # enters/leaves command mode when modal = true
+kitty_keyboard = true    # use the kitty keyboard protocol if the terminal has it
+default_binds = true     # false: start from an empty [binds] table
+
+[appearance]
+gaps_in = 0              # cells between panes
+gaps_out = 0             # cells around the edge of the screen
+border = 1               # 0 (no borders or titles) or 1
+corners = "rounded"      # rounded, square, heavy, double
+titles = true            # pane titles in the top border
+
+# Override any theme color here (hex "#rrggbb", 0-255, or a name like "bright-blue").
+# Keys: active_border, inactive_border, title_active, title_inactive, bar_bg, bar_fg,
+#       workspace_active_bg, workspace_active_fg, workspace_occupied_fg,
+#       workspace_empty_fg, accent, palette_bg, palette_fg, palette_match,
+#       palette_selected_bg, selection_bg, mode_bg, mode_fg
+[colors]
+
+[layout]
+default = "dwindle"      # dwindle, master-stack, grid, monocle, floating
+cycle = ["dwindle", "master-stack", "grid", "monocle", "floating"]
+master_ratio = 0.55      # master-stack: width of the master column
+master_count = 1         # master-stack: panes in the master column
+
+[bar]
+enabled = true
+position = "top"         # top or bottom
+# Modules: workspaces, layout, mode, title, clock, session, or the name of a
+# [[bar.module]] below.
+left = ["workspaces", "layout", "mode"]
+center = ["title"]
+right = ["session", "clock"]
+clock_format = "%H:%M"   # strftime format
+
+# Custom modules show a shell command's output, refreshed every `interval` seconds:
+# [[bar.module]]
+# name = "load"
+# command = "cut -d' ' -f1 /proc/loadavg"
+# interval = 5
+
+[animations]
+enabled = true
+duration_ms = 120
+easing = "ease-out"      # linear, ease-in, ease-out, ease-in-out, or "cubic-bezier(0.2, 0.9, 0.1, 1.0)"
+open = true              # panes grow in when opened
+close = true             # neighbors slide over when a pane closes
+resize = true            # panes glide to their new size
+workspace = true         # workspaces slide when switching
+
+[mouse]
+enabled = true
+focus_follows_mouse = false
+drag_resize = true       # drag borders to resize
+drag_move = true         # drag title bars to swap tiled panes or move floating ones
+scroll_lines = 3
+forward_to_apps = true   # programs that request the mouse (vim, htop) get it
+
+[workspaces]
+count = 9                # mod+1..9 switch; more are reachable with `workspace N`
+
+# Per-workspace settings:
+# [[workspace]]
+# index = 1
+# name = "code"
+# layout = "master-stack"
+# startup = ["nvim", "lazygit"]   # programs opened when the session starts
+
+# Window rules, matched when a pane opens (command) or its title first matches (title).
+# Globs use * and ?.
+# [[rule]]
+# command = "htop"
+# floating = true
+# width = 100
+# height = 30
+#
+# [[rule]]
+# title = "*lazygit*"
+# workspace = 2
+
+[scratchpad]
+command = ""             # empty: your shell
+width = 0.8              # fraction of the screen
+height = 0.5
+
+# Keybindings: "chord" = "command". Chords join modifiers with +, and multi-key
+# sequences separate chords with spaces, e.g. "mod+g s" = "exec git status".
+# Set a default binding to "none" to remove it. Commands are the same ones
+# `termnl msg` accepts; see `termnl msg help`.
+#
+# Defaults (already active; repeat a key here to change it):
+#   mod+Enter new-pane        mod+q close
+#   mod+h/j/k/l focus         mod+shift+h/j/k/l move    mod+ctrl+h/j/k/l resize
+#   mod+1..9 workspace N      mod+shift+1..9 send N
+#   mod+Tab focus next        mod+shift+Tab focus prev
+#   mod+f fullscreen          mod+v float               mod+space layout next
+#   mod+shift+space layout prev                         mod+equal balance
+#   mod+s scratchpad          mod+p palette             mod+[ copy-mode
+#   mod+slash search          mod+d detach
+#   mod+PageUp / mod+PageDown scroll page-up / page-down
+[binds]
+# "mod+t" = "new-float"
+# "mod+g s" = "exec notify-send \"$(git status --short)\""
+# "leader c" = "new-pane"
+
+# Extra bare-key bindings for command mode (input.modal = true). In command
+# mode every mod binding also works without mod (h, j, k, l, 1..9, …).
+[command_binds]
+# "n" = "new-pane"

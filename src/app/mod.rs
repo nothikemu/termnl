@@ -1,0 +1,412 @@
+//! The application state machine. I/O-agnostic: bytes in, frames out.
+
+mod commands;
+mod draw;
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::term::TermMode;
+
+use crate::command::Command;
+use crate::config::{Config, DEFAULT_BINDS};
+use crate::frame::{Frame, Rect};
+use crate::input::{InputEvent, Parser};
+use crate::keys::{self, KeyEvent, Mods};
+use crate::layout::{Divider, LayoutKind, SplitHint};
+use crate::notify::{LoopMsg, Notifier, PaneId};
+use crate::pane::{Pane, PaneEvent, SpawnOptions};
+use crate::render::Renderer;
+use crate::theme::Theme;
+use crate::workspace::{Placement, Workspace};
+
+/// How long a lone ESC may wait for the rest of a sequence.
+const ESC_TIMEOUT: Duration = Duration::from_millis(25);
+/// How long transient messages stay in the bar.
+const STATUS_TIME: Duration = Duration::from_secs(4);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// Every pane closed or the user quit.
+    Quit,
+    /// The user detached; the session keeps running (server mode).
+    Detach,
+}
+
+pub struct App {
+    pub cfg: Config,
+    pub theme: Theme,
+    modkey: Mods,
+    pub cols: u16,
+    pub rows: u16,
+    pub session: String,
+    /// True when a server hosts this app (detach is possible).
+    pub detachable: bool,
+    panes: HashMap<PaneId, Pane>,
+    workspaces: Vec<Workspace>,
+    active: usize,
+    scratch: Option<PaneId>,
+    scratch_visible: bool,
+    next_id: PaneId,
+    notifier: Notifier,
+    parser: Parser,
+    input_at: Option<Instant>,
+    renderer: Renderer,
+    frame: Frame,
+    dirty: bool,
+    last_frame: Option<Instant>,
+    out: Vec<u8>,
+    exit: Option<Exit>,
+    /// Geometry of the active workspace from the last layout pass.
+    placements: Vec<Placement>,
+    dividers: Vec<Divider>,
+    binds: HashMap<KeyEvent, Command>,
+    status: Option<(String, Instant)>,
+}
+
+impl App {
+    pub fn new(cols: u16, rows: u16, cfg: Config, notifier: Notifier) -> App {
+        let mut app = App {
+            theme: Theme::default(),
+            modkey: Mods::ALT,
+            cfg,
+            cols,
+            rows,
+            session: "0".into(),
+            detachable: false,
+            panes: HashMap::new(),
+            workspaces: Vec::new(),
+            active: 0,
+            scratch: None,
+            scratch_visible: false,
+            next_id: 1,
+            notifier,
+            parser: Parser::new(),
+            input_at: None,
+            renderer: Renderer::new(),
+            frame: Frame::new(cols, rows),
+            dirty: true,
+            last_frame: None,
+            out: Vec::new(),
+            exit: None,
+            placements: Vec::new(),
+            dividers: Vec::new(),
+            binds: HashMap::new(),
+            status: None,
+        };
+        app.apply_config();
+        app
+    }
+
+    /// (Re)apply settings from `self.cfg`.
+    fn apply_config(&mut self) {
+        self.modkey = Mods::ALT;
+        self.binds.clear();
+        for (chord, cmd) in DEFAULT_BINDS {
+            if let (Ok(k), Ok(c)) = (keys::parse_chord(chord, self.modkey), Command::parse(cmd)) {
+                self.binds.insert(k, c);
+            }
+        }
+        let count = self.cfg.workspaces.count.max(1);
+        let default_layout = LayoutKind::parse(&self.cfg.layout.default).unwrap_or(LayoutKind::Dwindle);
+        while self.workspaces.len() < count {
+            let i = self.workspaces.len();
+            let mut ws = Workspace::new(i, (i + 1).to_string(), default_layout);
+            ws.master_ratio = self.cfg.layout.master_ratio;
+            ws.master_count = self.cfg.layout.master_count;
+            self.workspaces.push(ws);
+        }
+        self.relayout();
+    }
+
+    pub fn exit(&self) -> Option<Exit> {
+        self.exit
+    }
+
+    fn ws(&self) -> &Workspace {
+        &self.workspaces[self.active]
+    }
+
+    fn ws_mut(&mut self) -> &mut Workspace {
+        &mut self.workspaces[self.active]
+    }
+
+    /// The focused pane: the scratchpad when shown, else the workspace's focus.
+    pub fn focused(&self) -> Option<PaneId> {
+        if self.scratch_visible && self.scratch.is_some() {
+            return self.scratch;
+        }
+        self.ws().focused
+    }
+
+    fn focused_pane_mut(&mut self) -> Option<&mut Pane> {
+        let id = self.focused()?;
+        self.panes.get_mut(&id)
+    }
+
+    /// The screen area available to panes (everything but the bar).
+    pub fn work_area(&self) -> Rect {
+        Rect::new(0, 0, self.cols, self.rows)
+    }
+
+    fn gaps(&self) -> (u16, u16) {
+        (self.cfg.appearance.gaps_in, self.cfg.appearance.gaps_out)
+    }
+
+    /// The part of a pane's box its program draws into.
+    pub fn content_rect(&self, r: Rect) -> Rect {
+        if self.cfg.appearance.border > 0 { r.inset(1) } else { r }
+    }
+
+    fn set_status(&mut self, msg: impl Into<String>) {
+        self.status = Some((msg.into(), Instant::now()));
+        self.dirty = true;
+    }
+
+    fn spawn_pane(&mut self, command: Option<&str>) -> Result<PaneId, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let shell = self.cfg.shell();
+        let cwd = if self.cfg.general.inherit_cwd { self.focused().and_then(|f| self.panes.get(&f)).and_then(|p| p.cwd()) } else { None };
+        let env = vec![("TERMNL_SESSION".to_string(), self.session.clone())];
+        let opts = SpawnOptions { shell: &shell, command, cwd, env, scrollback: self.cfg.general.scrollback };
+        let area = self.content_rect(self.work_area());
+        let pane = Pane::spawn(id, area.w, area.h, opts, self.notifier.clone()).map_err(|e| e.0)?;
+        self.panes.insert(id, pane);
+        Ok(id)
+    }
+
+    /// Open a pane on the active workspace.
+    pub fn open_pane(&mut self, command: Option<&str>, split: Option<SplitHint>, floating: bool) -> Result<PaneId, String> {
+        let id = self.spawn_pane(command)?;
+        let area = self.work_area();
+        let (gi, go) = self.gaps();
+        let ws = self.ws_mut();
+        if floating || ws.layout == LayoutKind::Floating {
+            let rect = ws.cascade_rect(area);
+            ws.add_floating(id, rect);
+        } else {
+            ws.add_tiled(id, split.unwrap_or(SplitHint::Auto), area, gi, go);
+        }
+        self.scratch_visible = false;
+        self.relayout();
+        Ok(id)
+    }
+
+    /// Remove a pane from wherever it lives and drop it (killing its process).
+    fn remove_pane(&mut self, id: PaneId) {
+        if self.scratch == Some(id) {
+            self.scratch = None;
+            self.scratch_visible = false;
+        }
+        for ws in &mut self.workspaces {
+            ws.remove(id);
+        }
+        self.panes.remove(&id);
+        if self.panes.is_empty() && self.cfg.general.exit_when_empty {
+            self.exit = Some(Exit::Quit);
+        }
+        self.relayout();
+    }
+
+    /// Recompute geometry for the active workspace and resize PTYs to match.
+    pub fn relayout(&mut self) {
+        let area = self.work_area();
+        let (gi, go) = self.gaps();
+        let (placements, layout) = self.ws().placements(area, gi, go);
+        for pl in &placements {
+            let inner = self.content_rect(pl.rect);
+            if let Some(p) = self.panes.get_mut(&pl.id) {
+                p.resize(inner.w, inner.h);
+            }
+        }
+        self.placements = placements;
+        self.dividers = layout.dividers;
+        if let Some(r) = self.scratch_rect()
+            && let Some(id) = self.scratch
+        {
+            let inner = self.content_rect(r);
+            if let Some(p) = self.panes.get_mut(&id) {
+                p.resize(inner.w, inner.h);
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn scratch_rect(&self) -> Option<Rect> {
+        self.scratch?;
+        let area = self.work_area();
+        let w = ((area.w as f32 * self.cfg.scratchpad.width.clamp(0.1, 1.0)) as u16).max(10).min(area.w);
+        let h = ((area.h as f32 * self.cfg.scratchpad.height.clamp(0.1, 1.0)) as u16).max(3).min(area.h);
+        Some(Rect::new(area.x + (area.w - w) / 2, area.y, w, h))
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.cols = cols.max(1);
+        self.rows = rows.max(1);
+        self.renderer.invalidate();
+        self.relayout();
+    }
+
+    /// Repaint everything on the next frame (e.g. after a client attaches).
+    pub fn invalidate(&mut self) {
+        self.renderer.invalidate();
+        self.dirty = true;
+    }
+
+    pub fn input(&mut self, bytes: &[u8], now: Instant) {
+        let events = self.parser.feed(bytes);
+        self.input_at = self.parser.has_pending().then_some(now);
+        for ev in events {
+            self.handle_event(ev);
+        }
+    }
+
+    fn handle_event(&mut self, ev: InputEvent) {
+        match ev {
+            InputEvent::Key(k) => self.handle_key(k),
+            InputEvent::Paste(data) => self.paste(&data),
+            InputEvent::SyncOutput(on) => self.renderer.sync = on,
+            InputEvent::Mouse(_) | InputEvent::Focus(_) | InputEvent::KittyKeyboard => {}
+        }
+    }
+
+    fn handle_key(&mut self, k: KeyEvent) {
+        if let Some(cmd) = self.binds.get(&k).cloned() {
+            self.run(cmd);
+            return;
+        }
+        self.forward_key(k);
+    }
+
+    fn forward_key(&mut self, k: KeyEvent) {
+        if let Some(p) = self.focused_pane_mut() {
+            p.scroll_to_bottom();
+            let app_cursor = p.mode().contains(TermMode::APP_CURSOR);
+            p.write(&keys::encode(&k, app_cursor));
+        }
+    }
+
+    fn paste(&mut self, data: &[u8]) {
+        if let Some(p) = self.focused_pane_mut() {
+            p.scroll_to_bottom();
+            if p.mode().contains(TermMode::BRACKETED_PASTE) {
+                p.write(b"\x1b[200~");
+                p.write(data);
+                p.write(b"\x1b[201~");
+            } else {
+                p.write(data);
+            }
+        }
+    }
+
+    /// Run a command, showing errors in the bar. Returns any text output.
+    pub fn run(&mut self, cmd: Command) -> Option<String> {
+        match self.execute(cmd) {
+            Ok(out) => out,
+            Err(e) => {
+                self.set_status(e);
+                None
+            }
+        }
+    }
+
+    pub fn on_msg(&mut self, msg: LoopMsg) {
+        match msg {
+            LoopMsg::PtyData(id, data) => {
+                let Some(p) = self.panes.get_mut(&id) else { return };
+                for ev in p.process(&data) {
+                    match ev {
+                        PaneEvent::Clipboard(text) => self.out.extend_from_slice(osc52(&text).as_bytes()),
+                        PaneEvent::Bell => self.out.push(0x07),
+                        PaneEvent::TitleChanged => {}
+                    }
+                }
+                self.dirty = true;
+            }
+            LoopMsg::PtyExit(id) => {
+                if self.panes.contains_key(&id) {
+                    self.remove_pane(id);
+                }
+            }
+            LoopMsg::Module(..) => {}
+        }
+    }
+
+    fn frame_interval(&self) -> Duration {
+        Duration::from_micros(1_000_000 / self.cfg.general.fps.clamp(1, 1000) as u64)
+    }
+
+    /// When the loop must wake up next, if ever.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let mut d: Option<Instant> = None;
+        let mut min = |t: Instant| d = Some(d.map_or(t, |x: Instant| x.min(t)));
+        if let Some(t) = self.input_at {
+            min(t + ESC_TIMEOUT);
+        }
+        if self.dirty || !self.out.is_empty() {
+            min(self.last_frame.map_or_else(Instant::now, |t| t + self.frame_interval()));
+        }
+        if let Some((_, t)) = &self.status {
+            min(*t + STATUS_TIME);
+        }
+        d
+    }
+
+    /// Run timers and render if due. Returns bytes to write to the terminal.
+    pub fn tick(&mut self, now: Instant) -> Vec<u8> {
+        if let Some(t) = self.input_at
+            && now >= t + ESC_TIMEOUT
+        {
+            self.input_at = None;
+            for ev in self.parser.flush() {
+                self.handle_event(ev);
+            }
+        }
+        if let Some((_, t)) = &self.status
+            && now >= *t + STATUS_TIME
+        {
+            self.status = None;
+            self.dirty = true;
+        }
+        if self.dirty && self.last_frame.is_none_or(|t| now >= t + self.frame_interval()) {
+            self.draw();
+            let mut buf = std::mem::take(&mut self.out);
+            self.renderer.render(&self.frame, &mut buf);
+            self.dirty = false;
+            self.last_frame = Some(now);
+            return buf;
+        }
+        std::mem::take(&mut self.out)
+    }
+}
+
+/// OSC 52 sequence that sets the host clipboard.
+pub fn osc52(text: &str) -> String {
+    format!("\x1b]52;c;{}\x07", base64(text.as_bytes()))
+}
+
+pub fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_matches_rfc4648() {
+        assert_eq!(super::base64(b""), "");
+        assert_eq!(super::base64(b"f"), "Zg==");
+        assert_eq!(super::base64(b"fo"), "Zm8=");
+        assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
+    }
+}
