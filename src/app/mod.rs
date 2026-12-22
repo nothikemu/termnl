@@ -2,6 +2,7 @@
 
 mod commands;
 mod draw;
+mod mouse;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -78,6 +79,9 @@ pub struct App {
     /// The host terminal speaks the kitty keyboard protocol and we enabled it.
     kitty: bool,
     status: Option<(String, Instant)>,
+    drag: Option<mouse::Drag>,
+    /// The pane that last received a focus-in report.
+    reported_focus: Option<PaneId>,
 }
 
 impl App {
@@ -114,6 +118,8 @@ impl App {
             seq_at: None,
             kitty: false,
             status: None,
+            drag: None,
+            reported_focus: None,
         };
         app.apply_config();
         app
@@ -150,6 +156,7 @@ impl App {
                 crate::theme::Theme::default()
             }
         };
+        self.out.extend_from_slice(self.host_mouse_modes().as_bytes());
         if let Some(p) = problems.into_iter().next() {
             self.set_status(p);
         }
@@ -320,7 +327,8 @@ impl App {
                     self.kitty = true;
                 }
             }
-            InputEvent::Mouse(_) | InputEvent::Focus(_) => {}
+            InputEvent::Mouse(m) => self.handle_mouse(m),
+            InputEvent::Focus(on) => self.host_focus(on),
         }
     }
 
@@ -378,6 +386,31 @@ impl App {
 
     fn keymap_leader(&self) -> Option<KeyEvent> {
         (!self.cfg.input.leader.is_empty()).then(|| keys::parse_chord(&self.cfg.input.leader, self.modkey).ok()).flatten()
+    }
+
+    /// The host terminal gained or lost focus: tell the focused program if it asked.
+    fn host_focus(&mut self, on: bool) {
+        if let Some(p) = self.focused_pane_mut()
+            && p.mode().contains(TermMode::FOCUS_IN_OUT)
+        {
+            p.write(if on { b"\x1b[I" } else { b"\x1b[O" });
+        }
+    }
+
+    /// Send focus-out/in reports (CSI O / CSI I) when focus moves between panes.
+    fn report_focus_change(&mut self) {
+        let now = self.focused();
+        if now == self.reported_focus {
+            return;
+        }
+        for (id, seq) in [(self.reported_focus, b"\x1b[O"), (now, b"\x1b[I")] {
+            if let Some(p) = id.and_then(|id| self.panes.get_mut(&id))
+                && p.mode().contains(TermMode::FOCUS_IN_OUT)
+            {
+                p.write(seq);
+            }
+        }
+        self.reported_focus = now;
     }
 
     fn set_mode(&mut self, mode: InputMode) {
@@ -496,6 +529,7 @@ impl App {
             self.status = None;
             self.dirty = true;
         }
+        self.report_focus_change();
         if self.dirty && self.last_frame.is_none_or(|t| now >= t + self.frame_interval()) {
             self.draw();
             let mut buf = std::mem::take(&mut self.out);

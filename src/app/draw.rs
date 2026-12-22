@@ -61,7 +61,13 @@ impl App {
         if !border || r.w < 2 || r.h < 2 {
             return;
         }
-        let color = if focused { self.theme.active_border } else { self.theme.inactive_border };
+        let color = if self.drag_target() == Some(pl.id) {
+            self.theme.accent
+        } else if focused {
+            self.theme.active_border
+        } else {
+            self.theme.inactive_border
+        };
         let style = Style::new(color, crate::frame::Color::Default);
         let clipped = r.intersect(&clip);
         if clipped != r {

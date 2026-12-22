@@ -16,7 +16,7 @@ Layout is a pure function: `(LayoutKind, &Tree, Rect, &Params) -> Vec<(PaneId, R
 - [x] 1. Project setup, AGENTS.md, single pane with a PTY and a cell-diff renderer
 - [x] 2. Layout engine (dwindle, master-stack, grid, monocle, floating), splits, unit tests
 - [x] 3. Config loading, keymap parser, default keybindings, tests
-- [ ] 4. Mouse support (focus, border drag, title drag, scroll, forwarding)
+- [x] 4. Mouse support (focus, border drag, title drag, scroll, forwarding)
 - [ ] 5. Workspaces, scratchpad, bar, themes
 - [ ] 6. Animations and hot reload
 - [ ] 7. Server, attach/detach, `termnl ls/kill/msg`

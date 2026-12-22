@@ -35,3 +35,10 @@ Ambiguities resolved with a sensible default. Newest at the bottom.
 11. **Kitty keyboard protocol:** termnl queries support at startup and, if the
     terminal answers, pushes flag 1 (disambiguate). Programs inside panes get
     legacy xterm key encoding; termnl does not pass the kitty protocol through.
+12. **Mouse:** the top border of a pane is its title bar (drag to swap tiled
+    panes or move floating ones); side and bottom borders resize. For a
+    horizontal border line, the lower pane's top row stays a title bar and
+    the upper pane's bottom row is the resize handle. Shift+click always goes
+    to termnl, never to the program, so a pane can be focused from inside vim.
+    Scrolling over a full-screen program without mouse support sends arrow
+    keys (alternate scroll), like most terminals.
