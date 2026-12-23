@@ -20,8 +20,8 @@ Layout is a pure function: `(LayoutKind, &Tree, Rect, &Params) -> Vec<(PaneId, R
 - [x] 5. Workspaces, scratchpad, bar, themes
 - [x] 6. Animations and hot reload
 - [x] 7. Server, attach/detach, `termnl ls/kill/msg`
-- [x] 8. README (install, keybindings, config examples, roadmap)
+- [x] 8. Docs site in docs/index.html (install, keybindings, config examples, roadmap)
 
 ## Done means
 `cargo build --release`, `cargo clippy`, `cargo test` pass; `termnl` launches,
-splits, exits with the terminal restored; README and default config match the code.
+splits, exits with the terminal restored; the site (docs/index.html) and default config match the code.

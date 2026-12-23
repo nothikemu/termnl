@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>termnl — a tiling window manager for your terminal</title>
+<meta name="description" content="termnl: a small, fast tiling terminal multiplexer written in Rust. Layouts, workspaces, floating panes, sessions.">
+<style>
+  :root { --bg:#fbfaf7; --fg:#1d1d1b; --dim:#77756f; --line:#e4e1da; --code:#f1efe9; --accent:#2f6f4f; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#141413; --fg:#e8e6e1; --dim:#8d8a83; --line:#2a2926; --code:#1d1c1a; --accent:#7fc29b; }
+  }
+  * { box-sizing:border-box; }
+  html { -webkit-text-size-adjust:100%; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:15px/1.65 ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace; }
+  main { max-width:44rem; margin:0 auto; padding:3.5rem 1.25rem 5rem; }
+  h1 { font-size:1.6rem; margin:0; letter-spacing:-.02em; }
+  h2 { font-size:1rem; margin:3rem 0 .75rem; }
+  h2::before { content:"## "; color:var(--dim); }
+  h3 { font-size:.95rem; margin:1.75rem 0 .5rem; }
+  p, ul { margin:.6rem 0; }
+  ul { padding-left:1.2rem; }
+  a { color:var(--accent); text-underline-offset:3px; }
+  .tag { color:var(--dim); margin:.35rem 0 0; }
+  nav { margin:1.5rem 0 0; display:flex; flex-wrap:wrap; gap:.25rem 1.1rem; }
+  pre, code { background:var(--code); border-radius:4px; }
+  code { padding:.1em .35em; font-size:.92em; }
+  pre { padding:.85rem 1rem; overflow-x:auto; border:1px solid var(--line); line-height:1.5; }
+  pre code { padding:0; background:none; font-size:.9em; }
+  .dim { color:var(--dim); }
+  .screen { color:var(--dim); line-height:1.25; font-size:.82em; border:none; background:none; padding:0; margin:2rem 0 0; }
+  .screen b { color:var(--accent); font-weight:normal; }
+  table { border-collapse:collapse; width:100%; margin:.5rem 0; font-size:.92em; }
+  td { padding:.35rem .5rem .35rem 0; border-bottom:1px solid var(--line); vertical-align:top; }
+  td:first-child { white-space:nowrap; width:1%; padding-right:1.5rem; }
+  kbd { font:inherit; border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 .3em; background:var(--code); }
+  footer { margin-top:4rem; padding-top:1rem; border-top:1px solid var(--line); color:var(--dim); font-size:.88em; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>termnl</h1>
+<p class="tag">a tiling window manager that runs inside your terminal.</p>
+
+<pre class="screen" aria-label="a sketch of termnl with three panes"> 1  2  3  4      <b>[]=</b>       nvim         [0]  14:02
+<b>╭─ nvim ─────────────────╮</b>╭─ htop ────────────────╮
+<b>│</b>                        <b>│</b>│                       │
+<b>│</b>                        <b>│</b>╰───────────────────────╯
+<b>│</b>                        <b>│</b>╭─ fish ────────────────╮
+<b>│</b>                        <b>│</b>│ $ cargo test          │
+<b>╰────────────────────────╯</b>╰───────────────────────╯</pre>
+
+<p>Splits, automatic layouts, workspaces, floating panes, a dropdown scratchpad,
+a status bar, themes and small animations. Sessions keep running in the background,
+so you can detach and come back. One Rust binary, no ncurses, near-zero CPU when idle.</p>
+
+<nav>
+  <a href="#install">install</a>
+  <a href="#start">quick start</a>
+  <a href="#keys">keys</a>
+  <a href="#sessions">sessions</a>
+  <a href="#config">config</a>
+  <a href="#msg">scripting</a>
+  <a href="#roadmap">roadmap</a>
+  <a href="https://github.com/nothikemu/termnl">source</a>
+</nav>
+
+<h2 id="install">install</h2>
+<p>You need <a href="https://rustup.rs">Rust</a> 1.85 or newer. Linux is the main target; other Unixes should work.</p>
+<pre><code>cargo install --git https://github.com/nothikemu/termnl</code></pre>
+<p>That puts <code>termnl</code> in <code>~/.cargo/bin</code>. Or build it yourself:</p>
+<pre><code>git clone https://github.com/nothikemu/termnl
+cd termnl
+cargo build --release
+./target/release/termnl</code></pre>
+
+<h2 id="start">quick start</h2>
+<pre><code>termnl</code></pre>
+<p>You get one pane with your shell. The modifier key is <kbd>Alt</kbd>.</p>
+<ul>
+  <li><kbd>Alt</kbd>+<kbd>Enter</kbd> opens a pane, <kbd>Alt</kbd>+<kbd>q</kbd> closes it.</li>
+  <li><kbd>Alt</kbd>+<kbd>h</kbd><kbd>j</kbd><kbd>k</kbd><kbd>l</kbd> moves focus.</li>
+  <li><kbd>Alt</kbd>+<kbd>space</kbd> cycles layouts.</li>
+  <li><kbd>Alt</kbd>+<kbd>p</kbd> opens a fuzzy palette with every command.</li>
+  <li><kbd>Alt</kbd>+<kbd>d</kbd> detaches. <code>termnl attach</code> brings it back.</li>
+</ul>
+<p>Closing the last pane ends the session.</p>
+
+<h2 id="keys">keys</h2>
+<p class="dim"><code>mod</code> = Alt by default. Change it with <code>input.modifier</code>.</p>
+<table>
+  <tr><td>mod+Enter</td><td>new pane</td></tr>
+  <tr><td>mod+q</td><td>close pane</td></tr>
+  <tr><td>mod+h/j/k/l</td><td>focus left / down / up / right</td></tr>
+  <tr><td>mod+shift+h/j/k/l</td><td>move pane</td></tr>
+  <tr><td>mod+ctrl+h/j/k/l</td><td>resize pane</td></tr>
+  <tr><td>mod+Tab</td><td>focus next (shift: previous)</td></tr>
+  <tr><td>mod+1…9</td><td>switch workspace</td></tr>
+  <tr><td>mod+shift+1…9</td><td>send pane to workspace</td></tr>
+  <tr><td>mod+f</td><td>fullscreen</td></tr>
+  <tr><td>mod+v</td><td>toggle floating</td></tr>
+  <tr><td>mod+space</td><td>next layout (shift: previous)</td></tr>
+  <tr><td>mod+equal</td><td>balance splits</td></tr>
+  <tr><td>mod+s</td><td>dropdown scratchpad</td></tr>
+  <tr><td>mod+p</td><td>command palette</td></tr>
+  <tr><td>mod+[</td><td>copy mode</td></tr>
+  <tr><td>mod+/</td><td>search scrollback</td></tr>
+  <tr><td>mod+PageUp/Down</td><td>scroll</td></tr>
+  <tr><td>mod+d</td><td>detach</td></tr>
+</table>
+
+<h3>copy mode</h3>
+<p>Vim motions (<code>hjkl w b e 0 $ gg G</code>, <code>ctrl+u/d</code>), <code>v</code> / <code>V</code> / <code>ctrl+v</code> to select,
+<code>y</code> to copy to your system clipboard (OSC 52), <code>/</code> and <code>?</code> to search, <code>n</code> / <code>N</code> to jump, <code>q</code> to leave.</p>
+
+<h3>mouse</h3>
+<p>Click to focus. Drag a border to resize. Drag a title bar to swap panes, or to move a floating one.
+Scroll for scrollback. Click a workspace number in the bar. Programs that want the mouse (vim, htop) get it;
+hold <kbd>Shift</kbd> to give the click to termnl instead.</p>
+
+<h3>layouts</h3>
+<p><code>dwindle</code> (binary splits, the default), <code>master-stack</code>, <code>grid</code>, <code>monocle</code> and <code>floating</code>.
+Any pane can float on top of any layout.</p>
+
+<h2 id="sessions">sessions</h2>
+<p>Every session runs in a small background server, so closing your terminal doesn't kill your work.</p>
+<pre><code>termnl                    <span class="dim"># new session, attach</span>
+termnl new -s work        <span class="dim"># new session named "work"</span>
+termnl attach [work]      <span class="dim"># re-attach (default: most recent)</span>
+termnl ls                 <span class="dim"># list sessions</span>
+termnl kill [work|--all]  <span class="dim"># end sessions</span>
+termnl --no-server        <span class="dim"># run in-process, no detach</span></code></pre>
+<p>Attaching from a second terminal detaches the first.</p>
+
+<h2 id="config">config</h2>
+<p>The config file is <code>~/.config/termnl/config.toml</code>. termnl works without one. Start from the commented defaults:</p>
+<pre><code>mkdir -p ~/.config/termnl
+termnl --print-default-config &gt; ~/.config/termnl/config.toml</code></pre>
+<p>Changes apply when you save. If something's wrong, termnl keeps the old config and shows
+<code>config.toml:12:9: what went wrong</code> in the bar. <code>termnl check-config</code> does the same from the shell.</p>
+<p>A small example:</p>
+<pre><code>theme = "tokyonight"   <span class="dim"># catppuccin gruvbox nord tokyonight mono</span>
+
+[input]
+modifier = "super"     <span class="dim"># alt, ctrl, super, ctrl+alt…</span>
+leader = "ctrl+a"      <span class="dim"># tmux-style prefix, optional</span>
+
+[appearance]
+gaps_in = 1
+gaps_out = 1
+corners = "square"     <span class="dim"># rounded square heavy double</span>
+
+[animations]
+duration_ms = 150
+easing = "ease-out"    <span class="dim"># or cubic-bezier(x1, y1, x2, y2)</span>
+
+[binds]
+"mod+t"   = "new-pane htop"
+"mod+g s" = "exec notify-send hi"   <span class="dim"># key sequences work</span>
+"leader c" = "new-pane"
+"mod+q"   = "none"                  <span class="dim"># unbind a default</span>
+
+[[workspace]]
+index = 2
+name = "mon"
+layout = "grid"
+startup = ["htop", "watch -n1 df -h"]
+
+[[rule]]
+command = "htop"
+floating = true
+width = 0.6
+height = 0.6
+
+[[bar.module]]
+name = "load"
+command = "cut -d' ' -f1 /proc/loadavg"
+interval = 5
+
+[bar]
+right = ["load", "session", "clock"]</code></pre>
+
+<h3>themes</h3>
+<p>Five ship built in. To make your own, drop <code>NAME.toml</code> in <code>~/.config/termnl/themes/</code>
+and set <code>theme = "NAME"</code>. Keys include <code>active_border</code>, <code>inactive_border</code>, <code>bar_bg</code>,
+<code>bar_fg</code>, <code>accent</code> and <code>selection_bg</code>. To change single colors, put them under <code>[colors]</code> in your config.</p>
+
+<h3>modal mode</h3>
+<p>If <kbd>Alt</kbd> chords clash with your programs, set <code>input.modal = true</code>. Keys then go
+straight to your programs until you press <kbd>ctrl</kbd>+<kbd>g</kbd>, which enters command mode, where the binds
+work without the modifier.</p>
+
+<h2 id="msg">scripting</h2>
+<p><code>termnl msg</code> sends a command to a running session and prints the answer.
+It's the same command language as binds and the palette.</p>
+<pre><code>termnl msg layout grid
+termnl msg new-pane htop
+termnl msg workspace 3
+termnl msg list-panes
+termnl msg help           <span class="dim"># every command</span></code></pre>
+<p>Inside a session, <code>$TERMNL_SESSION</code> is set, so <code>termnl msg</code> talks to the session it's running in.</p>
+
+<h2>terminal support</h2>
+<p>Truecolor and 256 colors, bold/italic/underline styles, alternate screen, bracketed paste, focus events,
+OSC 52 clipboard, OSC 8 links, wide characters, synchronized output and the kitty keyboard protocol
+when your terminal supports them. Every pane keeps its own scrollback (10 000 lines by default).</p>
+
+<h2 id="roadmap">roadmap</h2>
+<ul>
+  <li>plugins, via optional Lua scripting</li>
+  <li>image protocols (kitty graphics, sixel) passed through to panes</li>
+  <li>remote client: attach to a session on another machine</li>
+  <li>sessions that survive a server restart</li>
+</ul>
+<p>Bugs and ideas: <a href="https://github.com/nothikemu/termnl/issues">issues</a>. Patches welcome.</p>
+
+<footer>termnl · built with Rust, <code>alacritty_terminal</code> and <code>portable-pty</code> · <a href="https://github.com/nothikemu/termnl">github.com/nothikemu/termnl</a></footer>
+
+</main>
+</body>
+</html>
