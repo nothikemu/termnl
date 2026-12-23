@@ -1,5 +1,7 @@
 //! Composing a frame: panes, borders, titles, bar and overlays.
 
+use std::time::Instant;
+
 use super::App;
 use crate::frame::{self, BoxChars, Cell, Frame, Rect, Style};
 use crate::workspace::Placement;
@@ -22,17 +24,56 @@ impl App {
         frame.cursor = None;
         frame.fill(frame.area(), ' ', Style::default());
 
+        let now = Instant::now();
         let focused = self.focused();
         let screen = frame.area();
-        let placements = self.placements.clone();
-        for pl in &placements {
-            self.draw_pane(&mut frame, pl, focused == Some(pl.id), screen);
+        let work = self.work_area();
+        match self.ws_anim.filter(|a| !a.tween.done(now)) {
+            Some(a) => {
+                // Slide: render both workspaces off-screen, then shift them in.
+                let t = a.tween.progress(now).clamp(0.0, 1.0);
+                let w = work.w as f32;
+                let old_dx = (-(a.dir as f32) * t * w).round() as i32;
+                let new_dx = (a.dir as f32 * (1.0 - t) * w).round() as i32;
+                let (gi, go) = self.gaps();
+                let old_pl = self.workspaces.get(a.from).map(|ws| ws.placements(work, gi, go).0).unwrap_or_default();
+                let mut old = Frame::new(self.cols, self.rows);
+                for pl in &old_pl {
+                    self.draw_pane(&mut old, pl, false, screen);
+                }
+                let mut new = Frame::new(self.cols, self.rows);
+                let placements = self.placements.clone();
+                for pl in &placements {
+                    self.draw_pane(&mut new, pl, focused == Some(pl.id), screen);
+                }
+                frame.blit_shifted(&old, old_dx, work);
+                frame.blit_shifted(&new, new_dx, work);
+                frame.cursor = None;
+            }
+            None => {
+                let placements = self.placements.clone();
+                for pl in &placements {
+                    let rect = self.visible_rect(pl.id, pl.rect, now);
+                    let vis = Placement { rect, ..*pl };
+                    self.draw_pane(&mut frame, &vis, focused == Some(pl.id), screen);
+                }
+            }
         }
-        if self.scratch_visible
-            && let (Some(id), Some(r)) = (self.scratch, self.scratch_rect())
-        {
-            let pl = Placement { id, rect: r, floating: true };
-            self.draw_pane(&mut frame, &pl, true, screen);
+        if let (Some(id), Some(mut r)) = (self.scratch, self.scratch_rect()) {
+            let anim = self.scratch_anim.filter(|(_, t)| !t.done(now));
+            let shown = match anim {
+                Some((showing, t)) => {
+                    let p = t.progress(now).clamp(0.0, 1.0);
+                    let p = if showing { p } else { 1.0 - p };
+                    r.h = ((r.h as f32 * p).round() as u16).max(1);
+                    true
+                }
+                None => self.scratch_visible,
+            };
+            if shown {
+                let pl = Placement { id, rect: r, floating: true };
+                self.draw_pane(&mut frame, &pl, self.scratch_visible, screen);
+            }
         }
         if self.cfg.bar.enabled {
             self.draw_bar(&mut frame);

@@ -18,7 +18,7 @@ Layout is a pure function: `(LayoutKind, &Tree, Rect, &Params) -> Vec<(PaneId, R
 - [x] 3. Config loading, keymap parser, default keybindings, tests
 - [x] 4. Mouse support (focus, border drag, title drag, scroll, forwarding)
 - [x] 5. Workspaces, scratchpad, bar, themes
-- [ ] 6. Animations and hot reload
+- [x] 6. Animations and hot reload
 - [ ] 7. Server, attach/detach, `termnl ls/kill/msg`
 - [ ] 8. README (install, keybindings, config examples, roadmap)
 

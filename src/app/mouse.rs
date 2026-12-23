@@ -195,11 +195,13 @@ impl App {
                     }
                 }
                 let _ = go;
+                self.anim_reason = super::AnimReason::None;
                 self.relayout();
             }
             Drag::FloatMove { id, dx, dy } => {
                 let (x, y) = (ev.x as i32 - dx as i32, ev.y as i32 - dy as i32);
                 self.ws_mut().move_float(id, x, y, area);
+                self.anim_reason = super::AnimReason::None;
                 self.relayout();
             }
             Drag::FloatResize { id, right, bottom } => {
@@ -212,6 +214,7 @@ impl App {
                         r.h = (ev.y + 1).saturating_sub(r.y).max(3);
                     }
                     self.ws_mut().set_float_rect(id, r, area);
+                    self.anim_reason = super::AnimReason::None;
                     self.relayout();
                 }
             }
@@ -294,9 +297,7 @@ impl App {
         if Some(id) == self.scratch {
             return;
         }
-        if self.scratch_visible {
-            self.scratch_visible = false;
-        }
+        self.hide_scratch();
         self.ws_mut().focus(id);
         if self.ws().layout == LayoutKind::Monocle {
             self.relayout();

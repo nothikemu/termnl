@@ -55,3 +55,15 @@ Ambiguities resolved with a sensible default. Newest at the bottom.
     command line. Copy mode reuses alacritty's vi cursor and regex search;
     yank sends OSC 52 to the host terminal. Keys with the modifier still run
     bindings while in copy mode.
+17. **Animations tween pane boxes, not pane contents.** The PTY is resized to
+    the final size at once; during the tween the program's grid is drawn
+    clipped inside the moving box. Mouse drags and terminal resizes never
+    animate, so they track the pointer exactly. Workspace switches render
+    both workspaces off-screen and slide them horizontally; the scratchpad
+    drops down by growing from the top edge.
+18. **Hot reload** watches the config directory with inotify on Linux (no
+    wakeups while idle) and polls mtimes once a second elsewhere. A broken
+    config never replaces a working one: the error shows in the bar with
+    file name, line and column. Layouts set by `[[workspace]]` rules are only
+    re-applied when that rule changes, so a layout picked by hand survives
+    unrelated edits. Startup programs never re-run on reload.

@@ -25,12 +25,13 @@ use crate::notify::{LoopMsg, Notifier, PaneId};
 use crate::pane::{Pane, PaneEvent, SpawnOptions};
 use crate::render::Renderer;
 use crate::theme::Theme;
+use crate::anim::{Easing, Tween, lerp_rect};
 use crate::workspace::{Placement, Workspace};
 
 /// How long a lone ESC may wait for the rest of a sequence.
 const ESC_TIMEOUT: Duration = Duration::from_millis(25);
 /// How long transient messages stay in the bar.
-const STATUS_TIME: Duration = Duration::from_secs(4);
+const STATUS_TIME: Duration = Duration::from_secs(6);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
@@ -38,6 +39,34 @@ pub enum InputMode {
     Normal,
     /// Keys run window-management commands (modal input only).
     Command,
+}
+
+/// Why the layout changed, to decide whether to animate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimReason {
+    /// Panes moved or resized (layout change, keyboard resize, swap…).
+    Resize,
+    /// A pane opened.
+    Open,
+    /// A pane closed.
+    Close,
+    /// Don't animate (mouse drags, terminal resize, workspace switch).
+    None,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PaneAnim {
+    from: Rect,
+    to: Rect,
+    tween: Tween,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct WsAnim {
+    from: usize,
+    /// +1: new workspace comes from the right.
+    dir: i32,
+    tween: Tween,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +125,13 @@ pub struct App {
     /// Bumped on reload so old module threads stop.
     module_gen: Arc<AtomicU64>,
     clock_due: Option<Instant>,
+    /// Where the config came from (for reloads).
+    pub config_path: std::path::PathBuf,
+    anim_reason: AnimReason,
+    anims: HashMap<PaneId, PaneAnim>,
+    ws_anim: Option<WsAnim>,
+    /// Scratchpad slide: (showing, tween).
+    scratch_anim: Option<(bool, Tween)>,
 }
 
 impl App {
@@ -140,13 +176,18 @@ impl App {
             module_out: Vec::new(),
             module_gen: Arc::new(AtomicU64::new(0)),
             clock_due: None,
+            config_path: crate::config::config_path(),
+            anim_reason: AnimReason::None,
+            anims: HashMap::new(),
+            ws_anim: None,
+            scratch_anim: None,
         };
-        app.apply_config();
+        app.apply_config(None);
         app
     }
 
-    /// (Re)apply settings from `self.cfg`.
-    fn apply_config(&mut self) {
+    /// (Re)apply settings from `self.cfg`. `old` is the previous config on reload.
+    fn apply_config(&mut self, old: Option<&Config>) {
         let mut problems = Vec::new();
         self.modkey = keymap::parse_modifier(&self.cfg.input.modifier).unwrap_or_else(|e| {
             problems.push(format!("input.modifier: {e}"));
@@ -195,10 +236,22 @@ impl App {
         for rule in self.cfg.workspace_rules.clone() {
             let ws = &mut self.workspaces[rule.index - 1];
             ws.name = rule.name.clone().unwrap_or_else(|| rule.index.to_string());
-            if let Some(kind) = rule.layout.as_deref().and_then(LayoutKind::parse) {
+            // On reload, only touch the layout if the rule itself changed, so a
+            // layout picked by hand survives unrelated config edits.
+            let before = old.and_then(|o| o.workspace_rules.iter().find(|r| r.index == rule.index)).and_then(|r| r.layout.clone());
+            if (old.is_none() || before != rule.layout)
+                && let Some(kind) = rule.layout.as_deref().and_then(LayoutKind::parse)
+            {
                 ws.set_layout(kind, area, gi, go);
             }
         }
+        if !self.cfg.input.kitty_keyboard && self.kitty {
+            self.out.extend_from_slice(b"\x1b[<u");
+            self.kitty = false;
+        }
+        self.anims.clear();
+        self.renderer.invalidate();
+        self.anim_reason = AnimReason::None;
         self.restart_modules();
         self.clock_due = None;
         self.relayout();
@@ -286,7 +339,11 @@ impl App {
     }
 
     fn set_status(&mut self, msg: impl Into<String>) {
-        self.status = Some((msg.into(), Instant::now()));
+        let mut msg: String = msg.into();
+        if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok()).filter(|h| h.len() > 1) {
+            msg = msg.replace(&home, "~");
+        }
+        self.status = Some((msg, Instant::now()));
         self.dirty = true;
     }
 
@@ -327,6 +384,7 @@ impl App {
         };
         let floating = floating || rule.floating == Some(true);
         let id = self.spawn_pane(command)?;
+        self.anim_reason = AnimReason::Open;
         let area = self.work_area();
         let (gi, go) = self.gaps();
         let ws = &mut self.workspaces[target];
@@ -345,7 +403,7 @@ impl App {
             ws.zoomed = true;
         }
         if target == self.active {
-            self.scratch_visible = false;
+            self.hide_scratch();
         } else {
             self.set_status(format!("opened on workspace {}", target + 1));
         }
@@ -405,6 +463,7 @@ impl App {
 
     /// Remove a pane from wherever it lives and drop it (killing its process).
     fn remove_pane(&mut self, id: PaneId) {
+        self.anim_reason = AnimReason::Close;
         if self.copy.as_ref().is_some_and(|c| c.pane == id) {
             self.copy = None;
         }
@@ -422,11 +481,64 @@ impl App {
         self.relayout();
     }
 
+    fn easing(&self) -> Easing {
+        Easing::parse(&self.cfg.animations.easing).unwrap_or(Easing::Linear)
+    }
+
+    fn tween(&self, now: Instant) -> Tween {
+        Tween::new(now, Duration::from_millis(self.cfg.animations.duration_ms), self.easing())
+    }
+
+    /// Where a pane is drawn right now (mid-animation or at rest).
+    fn visible_rect(&self, id: PaneId, target: Rect, now: Instant) -> Rect {
+        match self.anims.get(&id) {
+            Some(a) if a.to == target && !a.tween.done(now) => lerp_rect(a.from, a.to, a.tween.progress(now)),
+            _ => target,
+        }
+    }
+
+    /// Start tweens from the old placements to the new ones.
+    fn start_pane_anims(&mut self, new: &[Placement], reason: AnimReason, now: Instant) {
+        let a = &self.cfg.animations;
+        let enabled = a.enabled && a.duration_ms > 0;
+        let animate_moves = enabled
+            && match reason {
+                AnimReason::Resize => a.resize,
+                AnimReason::Open => a.resize || a.open,
+                AnimReason::Close => a.close,
+                AnimReason::None => false,
+            };
+        let animate_new = enabled && reason == AnimReason::Open && a.open;
+        let mut anims = HashMap::new();
+        for p in new {
+            let old = self.placements.iter().find(|o| o.id == p.id);
+            let anim = match old {
+                Some(o) if o.rect != p.rect && animate_moves => {
+                    let from = self.visible_rect(o.id, o.rect, now);
+                    Some(PaneAnim { from, to: p.rect, tween: self.tween(now) })
+                }
+                None if animate_new => {
+                    let (w, h) = ((p.rect.w / 2).max(3).min(p.rect.w), (p.rect.h / 2).max(3).min(p.rect.h));
+                    let from = Rect::new(p.rect.x + (p.rect.w - w) / 2, p.rect.y + (p.rect.h - h) / 2, w, h);
+                    Some(PaneAnim { from, to: p.rect, tween: self.tween(now) })
+                }
+                // Keep a running tween if its destination is unchanged.
+                _ => self.anims.get(&p.id).copied().filter(|x| x.to == p.rect && !x.tween.done(now)),
+            };
+            if let Some(anim) = anim {
+                anims.insert(p.id, anim);
+            }
+        }
+        self.anims = anims;
+    }
+
     /// Recompute geometry for the active workspace and resize PTYs to match.
     pub fn relayout(&mut self) {
         let area = self.work_area();
         let (gi, go) = self.gaps();
         let (placements, layout) = self.ws().placements(area, gi, go);
+        let reason = std::mem::replace(&mut self.anim_reason, AnimReason::Resize);
+        self.start_pane_anims(&placements, reason, Instant::now());
         for pl in &placements {
             let inner = self.content_rect(pl.rect);
             if let Some(p) = self.panes.get_mut(&pl.id) {
@@ -458,7 +570,27 @@ impl App {
         self.cols = cols.max(1);
         self.rows = rows.max(1);
         self.renderer.invalidate();
+        self.anim_reason = AnimReason::None;
         self.relayout();
+    }
+
+    /// Reload the config file. On error, keep the current config and say why.
+    pub fn reload(&mut self) -> Result<(), String> {
+        let new = crate::config::load(&self.config_path).map_err(|e| e.short())?;
+        let old = std::mem::replace(&mut self.cfg, new);
+        self.status = None;
+        self.apply_config(Some(&old));
+        if self.status.is_none() {
+            self.set_status("config reloaded");
+        }
+        Ok(())
+    }
+
+    /// True while anything is animating.
+    fn animating(&self, now: Instant) -> bool {
+        self.anims.values().any(|a| !a.tween.done(now))
+            || self.ws_anim.is_some_and(|a| !a.tween.done(now))
+            || self.scratch_anim.is_some_and(|(_, t)| !t.done(now))
     }
 
     /// Repaint everything on the next frame (e.g. after a client attaches).
@@ -658,6 +790,11 @@ impl App {
                     self.remove_pane(id);
                 }
             }
+            LoopMsg::ConfigChanged => {
+                if let Err(e) = self.reload() {
+                    self.set_status(e);
+                }
+            }
             LoopMsg::Module(i, generation, text) => {
                 if generation == self.module_gen.load(Ordering::SeqCst)
                     && let Some(slot) = self.module_out.get_mut(i)
@@ -692,6 +829,10 @@ impl App {
         }
         if let Some(t) = self.clock_due {
             min(t);
+        }
+        let now = Instant::now();
+        if self.animating(now) {
+            min(self.last_frame.map_or(now, |t| t + self.frame_interval()));
         }
         d
     }
@@ -731,6 +872,17 @@ impl App {
             if has_clock {
                 self.dirty = true;
             }
+        }
+        if self.animating(now) {
+            self.dirty = true;
+        } else {
+            if !self.anims.is_empty() || self.ws_anim.is_some() || self.scratch_anim.is_some() {
+                // Draw the final resting frame once.
+                self.dirty = true;
+            }
+            self.anims.clear();
+            self.ws_anim = None;
+            self.scratch_anim = None;
         }
         self.report_focus_change();
         if self.dirty && self.last_frame.is_none_or(|t| now >= t + self.frame_interval()) {

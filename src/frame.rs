@@ -313,6 +313,28 @@ impl Frame {
         }
     }
 
+    /// Copy `region` from `src` shifted right by `dx` columns (may be negative).
+    pub fn blit_shifted(&mut self, src: &Frame, dx: i32, region: Rect) {
+        let region = region.intersect(&self.area());
+        for y in region.y..region.bottom() {
+            for x in region.x..region.right() {
+                let sx = x as i32 - dx;
+                if sx < region.x as i32 || sx >= region.right() as i32 {
+                    continue;
+                }
+                let Some(c) = src.get(sx as u16, y) else { continue };
+                if c.attrs.has(Attrs::SPACER) {
+                    // The wide character this belongs to was cut off at the edge.
+                    if x == region.x {
+                        self.put(x, y, Cell { ch: ' ', attrs: Attrs(0), ..c.clone() });
+                    }
+                    continue;
+                }
+                self.put(x, y, c.clone());
+            }
+        }
+    }
+
     pub fn draw_box(&mut self, r: Rect, chars: &BoxChars, style: Style) {
         if r.w < 2 || r.h < 2 {
             return;

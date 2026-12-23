@@ -92,12 +92,16 @@ impl App {
         let y = bar.y;
         let w = bar.w;
 
+        if let Some((msg, _)) = &self.status {
+            // Messages (errors especially) get the whole bar so they're readable.
+            let style = Style::new(t.mode_fg, t.mode_bg);
+            frame.fill(bar, ' ', style);
+            frame.text(1, y, &frame::truncate(msg, w.saturating_sub(2)), style, w);
+            return;
+        }
         let left = self.segments(&self.cfg.bar.left);
         let right = self.segments(&self.cfg.bar.right);
-        let mut center = self.segments(&self.cfg.bar.center);
-        if let Some((msg, _)) = &self.status {
-            center = vec![Seg { text: format!(" {msg} "), style: Style::new(t.mode_fg, t.mode_bg), workspace: None }];
-        }
+        let center = self.segments(&self.cfg.bar.center);
 
         let mut x = 0;
         for s in &left {

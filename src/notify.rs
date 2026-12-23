@@ -13,6 +13,8 @@ pub enum LoopMsg {
     PtyExit(PaneId),
     /// Output of a custom bar module (index into `bar.modules`, generation, text).
     Module(usize, u64, String),
+    /// The config file or a theme file changed on disk.
+    ConfigChanged,
 }
 
 /// Sends a message and wakes the event loop.

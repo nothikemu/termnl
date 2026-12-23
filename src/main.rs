@@ -1,6 +1,5 @@
 //! termnl: a tiling terminal multiplexer that runs inside any terminal.
 
-#[allow(dead_code)] // tweens are used from milestone 6 (animations)
 mod anim;
 mod app;
 mod cli;
@@ -19,6 +18,7 @@ mod runner;
 mod theme;
 mod tty;
 mod util;
+mod watch;
 mod workspace;
 
 use cli::Action;
@@ -79,7 +79,7 @@ fn run(cli: cli::Cli) -> error::Result<i32> {
         },
         _ => {
             let cfg = config::load(&config_path).map_err(|e| error::Error(e.to_string()))?;
-            runner::run_local(cfg)?;
+            runner::run_local(cfg, config_path)?;
             Ok(0)
         }
     }

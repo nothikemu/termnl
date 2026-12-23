@@ -390,6 +390,14 @@ impl std::fmt::Display for ConfigError {
     }
 }
 
+impl ConfigError {
+    /// Like Display, but with only the file name (for the narrow bar).
+    pub fn short(&self) -> String {
+        let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if self.line > 0 { format!("{name}:{}:{}: {}", self.line, self.col, self.msg) } else { format!("{name}: {}", self.msg) }
+    }
+}
+
 fn line_col(src: &str, offset: usize) -> (usize, usize) {
     let offset = offset.min(src.len());
     let before = &src[..offset];
@@ -452,7 +460,7 @@ fn one_of(section: &'static str, key: &str, value: &str, allowed: &[&str]) -> Re
     if allowed.contains(&value) {
         Ok(())
     } else {
-        Err((Some(section), value.to_string(), format!("{section}.{key} = \"{value}\" is not valid; use one of: {}", allowed.join(", "))))
+        Err((Some(section), value.to_string(), format!("{section}.{key}: \"{value}\" isn't one of {}", allowed.join(", "))))
     }
 }
 

@@ -128,7 +128,7 @@ impl App {
                 self.ws_mut().name = name;
                 self.dirty = true;
             }
-            Command::Reload => return Err("reload is not available yet".into()),
+            Command::Reload => self.reload()?,
             Command::Quit => {
                 self.panes.clear();
                 self.exit = Some(Exit::Quit);
@@ -146,7 +146,7 @@ impl App {
     }
 
     fn focus_id(&mut self, id: u32) {
-        self.scratch_visible = false;
+        self.hide_scratch();
         self.ws_mut().focus(id);
         if self.ws().layout == LayoutKind::Monocle || self.ws().zoomed {
             self.relayout();
@@ -257,10 +257,32 @@ impl App {
         if index == self.active {
             return Ok(());
         }
+        let a = &self.cfg.animations;
+        if a.enabled && a.workspace && a.duration_ms > 0 {
+            let now = std::time::Instant::now();
+            let dir = if index > self.active { 1 } else { -1 };
+            self.ws_anim = Some(super::WsAnim { from: self.active, dir, tween: self.tween(now) });
+        }
         self.active = index;
-        self.scratch_visible = false;
+        self.hide_scratch();
+        self.anim_reason = super::AnimReason::None;
+        self.placements.clear();
         self.relayout();
         Ok(())
+    }
+
+    pub(super) fn hide_scratch(&mut self) {
+        if self.scratch_visible {
+            self.scratch_visible = false;
+            self.start_scratch_anim(false);
+        }
+    }
+
+    fn start_scratch_anim(&mut self, showing: bool) {
+        let a = &self.cfg.animations;
+        if a.enabled && a.duration_ms > 0 {
+            self.scratch_anim = Some((showing, self.tween(std::time::Instant::now())));
+        }
     }
 
     fn send_to_workspace(&mut self, index: usize, follow: bool) -> Result<(), String> {
@@ -301,6 +323,8 @@ impl App {
         } else {
             self.scratch_visible = !self.scratch_visible;
         }
+        self.start_scratch_anim(self.scratch_visible);
+        self.anim_reason = super::AnimReason::None;
         self.relayout();
         Ok(())
     }
