@@ -67,3 +67,10 @@ Ambiguities resolved with a sensible default. Newest at the bottom.
     file name, line and column. Layouts set by `[[workspace]]` rules are only
     re-applied when that rule changes, so a layout picked by hand survives
     unrelated edits. Startup programs never re-run on reload.
+19. **One server process per session**, started with `setsid` from the
+    binary itself (`termnl server NAME`), socket at
+    `$XDG_RUNTIME_DIR/termnl/NAME.sock` (else `/tmp/termnl-$UID`, mode 0700).
+    One client is attached at a time; a new attach detaches the old one.
+    `msg`, `ls` and `kill` are one-shot connections answered with a reply.
+    Starting termnl inside a session is refused (nesting) unless
+    `TERMNL_SESSION` is unset.

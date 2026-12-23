@@ -594,10 +594,31 @@ impl App {
     }
 
     /// Repaint everything on the next frame (e.g. after a client attaches).
-    #[allow(dead_code)] // used by the server from milestone 7
     pub fn invalidate(&mut self) {
         self.renderer.invalidate();
         self.dirty = true;
+    }
+
+    /// A (new) client attached: forget the old terminal's state and repaint.
+    pub fn client_attached(&mut self, cols: u16, rows: u16) {
+        self.kitty = false;
+        self.parser = Parser::new();
+        self.drag = None;
+        self.out.extend_from_slice(self.host_mouse_modes().as_bytes());
+        self.resize(cols, rows);
+        self.invalidate();
+    }
+
+    pub fn clear_exit(&mut self) {
+        self.exit = None;
+    }
+
+    pub fn pane_count(&self) -> usize {
+        self.panes.len()
+    }
+
+    pub fn workspaces_in_use(&self) -> usize {
+        self.workspaces.iter().filter(|w| !w.is_empty()).count()
     }
 
     pub fn input(&mut self, bytes: &[u8], now: Instant) {

@@ -19,8 +19,8 @@ Layout is a pure function: `(LayoutKind, &Tree, Rect, &Params) -> Vec<(PaneId, R
 - [x] 4. Mouse support (focus, border drag, title drag, scroll, forwarding)
 - [x] 5. Workspaces, scratchpad, bar, themes
 - [x] 6. Animations and hot reload
-- [ ] 7. Server, attach/detach, `termnl ls/kill/msg`
-- [ ] 8. README (install, keybindings, config examples, roadmap)
+- [x] 7. Server, attach/detach, `termnl ls/kill/msg`
+- [x] 8. README (install, keybindings, config examples, roadmap)
 
 ## Done means
 `cargo build --release`, `cargo clippy`, `cargo test` pass; `termnl` launches,

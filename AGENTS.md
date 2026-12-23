@@ -35,6 +35,11 @@ Every milestone ends with build + clippy + test passing, then a git commit.
 | `notify.rs` | `LoopMsg` + `Notifier` (channel + mio waker) |
 | `tty.rs` | raw mode, window size, setup/teardown escape sequences |
 | `runner.rs` | the `mio` event loop |
+| `watch.rs` | config/theme file watcher (inotify, polling fallback) → `LoopMsg::ConfigChanged` |
+| `protocol.rs` | client/server wire messages (`[kind][len][payload]`) |
+| `session.rs` | socket directory, session listing/naming, one-shot control commands |
+| `server.rs` | background session server: owns the `App`, one attached client, control connections |
+| `client.rs` | spawns the server, attaches: raw mode, forwards input/resize, writes frames |
 | `app/mod.rs` | `App` state, config application, pane lifecycle, layout pass, key routing, timers |
 | `app/commands.rs` | executing every `Command` |
 | `app/draw.rs` | composing a frame: panes, borders, titles, overlays |
